@@ -250,7 +250,19 @@ namespace BG3Trainer.Core
                 long self = m.ReadPtr(e + 0x40), fn = m.ReadPtr(e + 0x48);
                 if (fn > 0x1000) cmds[name] = new Command { Name = name, Fn = fn, Self = self };
             }
-            return cmds.ContainsKey("TemplateAddTo") && cmds.ContainsKey("GetHostCharacter");
+            bool ok = cmds.ContainsKey("TemplateAddTo") && cmds.ContainsKey("GetHostCharacter");
+            if (!ok) cmds.Clear();              // 缺关键命令就当没注册，免得界面误判为就绪
+            RegisteredAtCount = ok ? size : 0;
+            return ok;
+        }
+
+        // 注册时命令表里的命令数；之后数量变化（换存档 / 回主菜单）说明需要重新注册
+        public int RegisteredAtCount { get; private set; }
+
+        public void ResetRegistration()
+        {
+            cmds.Clear();
+            RegisteredAtCount = 0;
         }
 
         public bool Registered { get { return cmds.Count > 0; } }

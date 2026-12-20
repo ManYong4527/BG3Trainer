@@ -165,6 +165,11 @@ namespace BG3Trainer
                     b.FlatAppearance.MouseDownBackColor = p.ButtonHover;
                 }
             }
+            else if (c is ThemedCheckBox)
+            {
+                c.ForeColor = p.Text;
+                c.Invalidate();
+            }
             else if (c is CheckBox)
             {
                 var cb = (CheckBox)c;
@@ -324,6 +329,83 @@ namespace BG3Trainer
             public override Color MenuItemSelected { get { return p.ButtonHover; } }
             public override Color SeparatorDark { get { return p.Border; } }
             public override Color SeparatorLight { get { return p.Border; } }
+        }
+    }
+}
+
+namespace BG3Trainer
+{
+    // 自绘复选框：系统复选框在深色下是白底方块、勾看不清。
+    // 未勾选：表面色底 + 清晰描边；勾选：强调色底 + 白色对勾。深浅主题通用。
+    public class ThemedCheckBox : CheckBox
+    {
+        bool hover;
+
+        public ThemedCheckBox()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            AutoSize = true;
+            Cursor = Cursors.Hand;
+        }
+
+        int BoxSize { get { return Math.Max(12, (int)Math.Round(Font.Height * 0.78)); } }
+        int GapPx { get { return Math.Max(4, Font.Height / 3); } }
+
+        public override Size GetPreferredSize(Size proposed)
+        {
+            var t = TextRenderer.MeasureText(Text, Font, Size.Empty, TextFormatFlags.NoPrefix);
+            return new Size(BoxSize + GapPx + t.Width + 2, Math.Max(BoxSize, t.Height) + 4);
+        }
+
+        protected override void OnTextChanged(EventArgs e) { base.OnTextChanged(e); if (AutoSize) Size = GetPreferredSize(Size.Empty); Invalidate(); }
+        protected override void OnFontChanged(EventArgs e) { base.OnFontChanged(e); if (AutoSize) Size = GetPreferredSize(Size.Empty); Invalidate(); }
+        protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { hover = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnCheckedChanged(EventArgs e) { Invalidate(); base.OnCheckedChanged(e); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var p = Theme.P;
+            var g = e.Graphics;
+            g.Clear(Parent != null ? Parent.BackColor : p.Bg);
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+
+            int box = BoxSize;
+            var r = new RectangleF(1.5f, (Height - box) / 2f, box - 2f, box - 2f);
+            float rad = Math.Max(2f, box / 5f);
+            using (var path = Rounded(r, rad))
+            {
+                if (Checked)
+                {
+                    using (var b = new SolidBrush(Enabled ? p.Accent : p.Disabled)) g.FillPath(b, path);
+                    float w = r.Width, h = r.Height;
+                    var pts = new[] { new PointF(r.X + w * 0.22f, r.Y + h * 0.52f), new PointF(r.X + w * 0.42f, r.Y + h * 0.72f), new PointF(r.X + w * 0.78f, r.Y + h * 0.30f) };
+                    using (var pen = new Pen(Color.White, Math.Max(1.6f, box / 7f)) { StartCap = System.Drawing.Drawing2D.LineCap.Round, EndCap = System.Drawing.Drawing2D.LineCap.Round, LineJoin = System.Drawing.Drawing2D.LineJoin.Round })
+                        g.DrawLines(pen, pts);
+                }
+                else
+                {
+                    using (var b = new SolidBrush(p.Surface)) g.FillPath(b, path);
+                    using (var pen = new Pen(hover ? p.Text : p.Muted, Math.Max(1.2f, box / 12f))) g.DrawPath(pen, path);
+                }
+            }
+
+            var textRect = new Rectangle(box + GapPx, 0, Width - box - GapPx, Height);
+            TextRenderer.DrawText(g, Text, Font, textRect, Enabled ? p.Text : p.DisabledText,
+                TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
+            if (Focused && ShowFocusCues) ControlPaint.DrawFocusRectangle(g, new Rectangle(textRect.X - 2, 1, Math.Min(textRect.Width, TextRenderer.MeasureText(Text, Font).Width) + 4, Height - 2));
+        }
+
+        static System.Drawing.Drawing2D.GraphicsPath Rounded(RectangleF r, float rad)
+        {
+            var gp = new System.Drawing.Drawing2D.GraphicsPath();
+            float d = rad * 2;
+            gp.AddArc(r.X, r.Y, d, d, 180, 90);
+            gp.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+            gp.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            gp.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+            gp.CloseFigure();
+            return gp;
         }
     }
 }

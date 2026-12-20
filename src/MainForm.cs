@@ -27,7 +27,7 @@ namespace BG3Trainer
         Label statusText, countLabel, selLabel;
         Button spawnBtn, plusBtn;
         MenuStrip menuBar;
-        CheckBox favOnly;
+        ThemedCheckBox favOnly;
         TextBox search, logBox;
         ListView list;
         NumericUpDown qty;
@@ -123,6 +123,7 @@ namespace BG3Trainer
                                      Anchor = AnchorStyles.Left | AnchorStyles.Right, Tag = "status",
                                      Font = new Font(Font.FontFamily, 10f, FontStyle.Bold), Margin = new Padding(0, 0, Gap, RowGap) };
             statusText.Height = TextRenderer.MeasureText("●Ag", statusText.Font).Height + 8;
+            statusText.Click += (s, e) => { if (statusActionable && !busy) Post(() => Register(true)); };
             g.Controls.Add(statusText, 0, 0); g.SetColumnSpan(statusText, 7);
 
             // ---------------- 第 1 行：搜索
@@ -137,14 +138,29 @@ namespace BG3Trainer
                 }
             };
             countLabel = new Label { AutoSize = true, Anchor = AnchorStyles.Right, Tag = "muted", Margin = new Padding(0, 0, 0, Gap) };
-            favOnly = new CheckBox { Text = "只看收藏", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0, 0, Gap, Gap) };
+            favOnly = new ThemedCheckBox { Text = "只看收藏", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0, 0, Gap, Gap) };
             favOnly.CheckedChanged += (s, e) => Refilter();
             // 「+」：添加物品，和搜索框等高的方形按钮
-            plusBtn = new Button { Text = "+", AutoSize = false, Anchor = AnchorStyles.Left | AnchorStyles.Top | AnchorStyles.Bottom,
-                                   Font = new Font(Font.FontFamily, 12f, FontStyle.Bold), Margin = new Padding(0, 0, Gap + 4, Gap),
-                                   TextAlign = ContentAlignment.MiddleCenter, Padding = new Padding(0) };
+            // 和搜索框同高的正方形；不用上下拉伸（拉伸 + 保持正方形会在高 DPI 下越撑越大）
+            plusBtn = new Button { Text = "", AccessibleName = "添加物品", AutoSize = false, Anchor = AnchorStyles.Left,
+                                   Margin = new Padding(0, 0, Gap + 4, Gap), Padding = new Padding(0) };
             plusBtn.Click += (s, e) => AddItem();
-            plusBtn.SizeChanged += (s, e) => { if (plusBtn.Width != plusBtn.Height) plusBtn.Width = plusBtn.Height; };
+            // 加号直接画：按钮和搜索框一样矮时，文字「+」会被内边距挤掉
+            plusBtn.Paint += (s, e) =>
+            {
+                int h = plusBtn.ClientSize.Height, w = plusBtn.ClientSize.Width;
+                float len = Math.Min(w, h) * 0.40f, thick = Math.Max(1.5f, Math.Min(w, h) / 13f);
+                float cx = w / 2f, cy = h / 2f;
+                e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                using (var pen = new Pen(Theme.P.Text, thick) { StartCap = System.Drawing.Drawing2D.LineCap.Round, EndCap = System.Drawing.Drawing2D.LineCap.Round })
+                {
+                    e.Graphics.DrawLine(pen, cx - len / 2, cy, cx + len / 2, cy);
+                    e.Graphics.DrawLine(pen, cx, cy - len / 2, cx, cy + len / 2);
+                }
+            };
+            Action fitPlus = () => { int h = search.Height; if (plusBtn.Size.Width != h || plusBtn.Size.Height != h) plusBtn.Size = new Size(h, h); };
+            search.SizeChanged += (s, e) => fitPlus();
+            fitPlus();
             tips.SetToolTip(plusBtn, "添加物品：手动输入名称和 UUID，保存到物品表（Ctrl+N）");
             tips.SetToolTip(search, "按名称或 UUID 搜索，多个关键词用空格隔开（Ctrl+F）；回车跳到列表");
             tips.SetToolTip(favOnly, "只显示收藏的物品");
@@ -627,8 +643,40 @@ namespace BG3Trainer
                     return;
                 }
             }
-            if (game.CommandsRegistered == 0) Register(false);
-            else SetStatus(St.Ok, string.Format("已就绪，可以生成物品（{0} 条命令）", game.CommandsRegistered));
+            // ---- 游戏已连接：区分「没加载存档 / 存档已加载未注册 / 注册失败 / 就绪」
+            int n = game.CommandCount();
+            if (n <= 0)
+            {
+                if (game.Registered)
+                {
+                    game.ResetRegistration();
+                    Log("存档已卸载（可能回到了主菜单），等待重新读档");
+                }
+                failedAtCount = 0;
+                SetStatus(St.Busy, "已连接游戏，还没加载存档：请在游戏里读档", false);
+                return;
+            }
+            if (!game.Registered)
+            {
+                if (failedAtCount == n) return;   // 同一份命令表已经注册失败过：保持红色提示，等用户按 F5 重试
+                SetStatus(St.Busy, "存档已加载，正在注册命令…（点这里或按 F5 立即注册）", true);
+                Register(false);
+                return;
+            }
+            if (n != game.RegisteredAtCount)
+            {
+                Log(string.Format("命令表有变化（{0} → {1}，可能换了存档），重新注册", game.RegisteredAtCount, n));
+                Register(false);
+                return;
+            }
+            SetStatus(St.Ok, ReadyText(), false);
+        }
+
+        int failedAtCount;
+
+        string ReadyText()
+        {
+            return string.Format("已就绪，可以生成物品（{0} 条命令）", game.CommandsRegistered);
         }
 
         void Register(bool manual)
@@ -641,19 +689,22 @@ namespace BG3Trainer
             int n = game.CommandCount();
             if (n <= 0)
             {
-                SetStatus(St.Busy, "已连接游戏，加载存档后即可生成");
-                if (manual) Log("命令计数为 0，请先在游戏里加载存档");
+                SetStatus(St.Busy, "已连接游戏，还没加载存档：请在游戏里读档", false);
+                if (manual) Log("还没加载存档，读档后会自动注册");
                 return;
             }
+            if (manual) failedAtCount = 0;
             if (game.Register())
             {
+                failedAtCount = 0;
                 Log(string.Format("命令已注册（{0} 条）", game.CommandsRegistered));
-                SetStatus(St.Ok, string.Format("已就绪，可以生成物品（{0} 条命令）", game.CommandsRegistered));
+                SetStatus(St.Ok, ReadyText(), false);
             }
             else
             {
-                SetStatus(St.Bad, "注册失败：游戏里找不到生成物品的命令");
-                Log("注册失败：命令表里没找到 TemplateAddTo / GetHostCharacter");
+                failedAtCount = n;
+                SetStatus(St.Bad, "存档已加载，但注册命令失败：点这里或按 F5 重试", true);
+                Log("注册失败：命令表里没找到 TemplateAddTo / GetHostCharacter（可能存档还没完全加载，稍后按 F5 重试）");
             }
         }
 
@@ -666,9 +717,19 @@ namespace BG3Trainer
             if (InvokeRequired) { try { BeginInvoke(a); } catch { } } else a();
         }
 
-        void SetStatus(St k, string text)
+        bool statusActionable;
+
+        // actionable：状态文字可点击（点了就立即注册命令）
+        void SetStatus(St k, string text, bool actionable = false)
         {
-            UI(() => { lastSt = k; lastStatus = text; statusText.Text = "●  " + text; statusText.ForeColor = StatusColor(k); });
+            UI(() =>
+            {
+                lastSt = k; lastStatus = text; statusActionable = actionable;
+                statusText.Text = "●  " + text;
+                statusText.ForeColor = StatusColor(k);
+                statusText.Cursor = actionable ? Cursors.Hand : Cursors.Default;
+                tips.SetToolTip(statusText, actionable ? "点击立即注册命令（F5）" : "");
+            });
         }
 
         static Color StatusColor(St k)

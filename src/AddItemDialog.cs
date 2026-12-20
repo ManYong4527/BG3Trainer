@@ -11,7 +11,7 @@ namespace BG3Trainer
     {
         readonly ItemStore store;
         TextBox nameBox, uuidBox;
-        CheckBox favBox;
+        ThemedCheckBox favBox;
         Label hint;
         Button okBtn;
 
@@ -58,7 +58,7 @@ namespace BG3Trainer
             hint = new Label { AutoSize = true, Tag = "status", Margin = new Padding(0, 0, 0, 8), MaximumSize = new Size(360, 0) };
             g.Controls.Add(hint, 1, 3);
 
-            favBox = new CheckBox { Text = "同时加入收藏", AutoSize = true, Checked = true, Margin = new Padding(0, 0, 0, 12) };
+            favBox = new ThemedCheckBox { Text = "同时加入收藏", AutoSize = true, Checked = true, Margin = new Padding(0, 0, 0, 12) };
             g.Controls.Add(favBox, 1, 4);
 
             var buttons = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, FlowDirection = FlowDirection.RightToLeft,
