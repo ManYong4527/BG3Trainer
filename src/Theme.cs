@@ -14,7 +14,7 @@ namespace BG3Trainer
     {
         public bool IsDark;
         public Color Bg, Surface, Header, Text, Muted, Faint, Border, Button, ButtonHover, Disabled, DisabledText;
-        public Color Accent, AccentHover, HeartOff, Ok, Busy, Bad, Idle;
+        public Color Accent, AccentHover, HeartOn, HeartOff, Ok, Busy, Bad, Idle;
 
         public static readonly Palette Light = new Palette
         {
@@ -23,7 +23,8 @@ namespace BG3Trainer
             Text = Color.FromArgb(0x1E, 0x1E, 0x22), Muted = Color.FromArgb(0x6B, 0x6B, 0x70), Faint = Color.FromArgb(0x8A, 0x8A, 0x90),
             Border = Color.FromArgb(0xCF, 0xCF, 0xD4), Button = Color.FromArgb(0xFB, 0xFB, 0xFC), ButtonHover = Color.FromArgb(0xE9, 0xE6, 0xF0),
             Disabled = Color.FromArgb(0xE4, 0xE4, 0xE7), DisabledText = Color.FromArgb(0xA0, 0xA0, 0xA6),
-            Accent = Color.FromArgb(0x5B, 0x3A, 0x8E), AccentHover = Color.FromArgb(0x4A, 0x2E, 0x76), HeartOff = Color.FromArgb(0xC8, 0xC8, 0xCE),
+            Accent = Color.FromArgb(0x5B, 0x3A, 0x8E), AccentHover = Color.FromArgb(0x4A, 0x2E, 0x76),
+            HeartOn = Color.FromArgb(0x6A, 0x3D, 0xB8), HeartOff = Color.FromArgb(0xB4, 0xB4, 0xBC),
             Ok = Color.FromArgb(0x16, 0x8C, 0x48), Busy = Color.FromArgb(0xB8, 0x78, 0x00), Bad = Color.FromArgb(0xC0, 0x30, 0x30), Idle = Color.FromArgb(0x78, 0x78, 0x7E),
         };
 
@@ -34,7 +35,9 @@ namespace BG3Trainer
             Text = Color.FromArgb(0xE6, 0xE6, 0xEA), Muted = Color.FromArgb(0xA3, 0xA3, 0xAC), Faint = Color.FromArgb(0x80, 0x80, 0x8A),
             Border = Color.FromArgb(0x3C, 0x3C, 0x44), Button = Color.FromArgb(0x2E, 0x2E, 0x35), ButtonHover = Color.FromArgb(0x3B, 0x36, 0x4A),
             Disabled = Color.FromArgb(0x2A, 0x2A, 0x30), DisabledText = Color.FromArgb(0x68, 0x68, 0x72),
-            Accent = Color.FromArgb(0x7A, 0x58, 0xC0), AccentHover = Color.FromArgb(0x8B, 0x6B, 0xD0), HeartOff = Color.FromArgb(0x4C, 0x4C, 0x56),
+            Accent = Color.FromArgb(0x7A, 0x58, 0xC0), AccentHover = Color.FromArgb(0x8B, 0x6B, 0xD0),
+            // 深色下心形用亮淡紫，和 #26262B 背景对比度约 9:1；空心的描边也提亮，免得找不到
+            HeartOn = Color.FromArgb(0xC4, 0xA6, 0xFF), HeartOff = Color.FromArgb(0x70, 0x70, 0x7C),
             Ok = Color.FromArgb(0x4C, 0xC3, 0x8A), Busy = Color.FromArgb(0xE2, 0xA8, 0x3E), Bad = Color.FromArgb(0xF0, 0x6E, 0x6E), Idle = Color.FromArgb(0x8E, 0x8E, 0x98),
         };
     }
@@ -65,7 +68,12 @@ namespace BG3Trainer
 
         public static void Cycle()
         {
-            Mode = Mode == ThemeMode.System ? ThemeMode.Dark : Mode == ThemeMode.Dark ? ThemeMode.Light : ThemeMode.System;
+            Set(Mode == ThemeMode.System ? ThemeMode.Dark : Mode == ThemeMode.Dark ? ThemeMode.Light : ThemeMode.System);
+        }
+
+        public static void Set(ThemeMode m)
+        {
+            Mode = m;
             try { Directory.CreateDirectory(Path.GetDirectoryName(FilePath)); File.WriteAllText(FilePath, Mode.ToString()); } catch { }
             P = Resolve();
             Changed();
@@ -235,6 +243,8 @@ namespace BG3Trainer
             }
             catch { }
         }
+
+        public static ToolStripRenderer MenuRendererFor(Palette p) { return new MenuRenderer(p); }
 
         // ------------------------------------------------------------------ 右键菜单
         class MenuRenderer : ToolStripProfessionalRenderer

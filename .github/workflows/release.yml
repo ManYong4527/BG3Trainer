@@ -1,0 +1,50 @@
+# 推送 v* 标签时自动编译并发布 Release，修改器的自动更新从这里下载。
+#   git tag v1.3.0 && git push origin v1.3.0
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 从标签取版本号
+        id: ver
+        shell: pwsh
+        run: |
+          $tag = '${{ github.ref_name }}'
+          $v = $tag.TrimStart('v','V')
+          if ($v -notmatch '^\d+\.\d+\.\d+$') { throw "标签需要是 vX.Y.Z 格式，当前是 $tag" }
+          "version=$v" >> $env:GITHUB_OUTPUT
+
+      - name: 编译
+        run: dotnet build BG3Trainer.csproj -c Release -p:Version=${{ steps.ver.outputs.version }}
+
+      - name: 打包
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem -Recurse bin -Filter BG3Trainer.exe | Select-Object -First 1
+          if (-not $exe) { throw "没有找到编译出的 BG3Trainer.exe" }
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item $exe.FullName dist/
+          Copy-Item "$($exe.FullName).config" dist/
+          $zip = "BG3Trainer-${{ github.ref_name }}.zip"
+          Compress-Archive -Path dist/* -DestinationPath $zip
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          "$hash  $zip" | Out-File -Encoding ascii "$zip.sha256"
+          Get-ChildItem dist, $zip, "$zip.sha256"
+
+      - name: 发布
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $zip = "BG3Trainer-${{ github.ref_name }}.zip"
+          gh release create '${{ github.ref_name }}' $zip "$zip.sha256" --title "BG3Trainer ${{ github.ref_name }}" --generate-notes

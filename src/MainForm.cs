@@ -42,7 +42,7 @@ namespace BG3Trainer
             // 以 96 DPI 为设计基准，运行时按屏幕 DPI 等比缩放
             AutoScaleDimensions = new SizeF(96F, 96F);
             AutoScaleMode = AutoScaleMode.Dpi;
-            Text = "博德之门3 修改器";
+            Text = "博德之门3 修改器 v" + Updater.Current;
             Font = new Font("Microsoft YaHei UI", 9f);
             ClientSize = new Size(780, 640);
             MinimumSize = new Size(600, 460);
@@ -63,7 +63,15 @@ namespace BG3Trainer
             Action onTheme = () => UI(ApplyTheme);
             Theme.Changed += onTheme;
             FormClosed += (s, e) => Theme.Changed -= onTheme;
-            Load += (s, e) => { ApplyTheme(); LogDpi(); Favorites.Load(); LoadItems(null); tick.Start(); Post(Poll); search.Focus(); };
+            Load += (s, e) =>
+            {
+                Updater.CleanupOld();
+                ApplyTheme(); LogDpi(); Favorites.Load(); LoadItems(null); tick.Start(); Post(Poll); search.Focus();
+                // 启动 4 秒后在后台检查一次更新（网络不可用或失败时不打扰）
+                var t = new System.Windows.Forms.Timer { Interval = 4000 };
+                t.Tick += (s2, e2) => { t.Stop(); t.Dispose(); if (Updater.AutoCheck) CheckForUpdates(false); };
+                t.Start();
+            };
             FormClosing += (s, e) => { tick.Stop(); work.CompleteAdding(); worker.Join(3000); if (game != null) game.Dispose(); };
             KeyDown += OnKey;
         }
@@ -75,11 +83,11 @@ namespace BG3Trainer
         const int Gap = 8;          // 同一行内控件间距
         const int RowGap = 10;      // 行与行之间
         // 颜色全部来自 Theme.P（浅色 / 深色两套配色，见 Theme.cs）
-        Font favFont;
+        ImageList hearts; int heartSize; bool heartDark;
 
         // 单一网格：6 列，所有行都在这一个 TableLayoutPanel 里，靠跨列组合。
         //  c0 auto | c1 auto | c2 auto | c3 填充(100%) | c4 auto | c5 auto | c6 auto | c7 auto
-        //  [● 状态文字 ─────────────────────────][添加物品…][重新注册][换物品表…][◐]
+        //  [● 状态文字 ─────────────────────────][添加物品…][重新注册][换物品表…][⋯]
         //  [搜索框 ─────────────────────────────][只看收藏(N)][   共 N 个   ]
         //  [♥][物品][UUID] 列表 ─────────────────────────────────────────────
         //  [数量][  1 ▲▼][1 5 10 50 99][已选 N 个 ──────][     生成到背包      ]
@@ -112,9 +120,9 @@ namespace BG3Trainer
             statusText.Height = TextRenderer.MeasureText("●Ag", statusText.Font).Height + 8;
             regBtn = new Button { Text = "重新注册", AutoSize = true, Anchor = AnchorStyles.Right, Margin = new Padding(0, 0, Gap, RowGap) };
             fileBtn = new Button { Text = "换物品表…", AutoSize = true, Anchor = AnchorStyles.Right, Margin = new Padding(0, 0, Gap, RowGap) };
-            themeBtn = new Button { Text = "◐", AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, MinimumSize = new Size(32, 0),
+            themeBtn = new Button { Text = "⋯", AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, MinimumSize = new Size(32, 0),
                                     Anchor = AnchorStyles.Right, Margin = new Padding(0, 0, 0, RowGap) };
-            themeBtn.Click += (s, e) => { Theme.Cycle(); Log("界面主题：" + Theme.ModeName); };
+            themeBtn.Click += (s, e) => { BuildMoreMenu(); moreMenu.Show(themeBtn, new Point(themeBtn.Width - moreMenu.Width, themeBtn.Height)); };
             tips = new ToolTip();
             regBtn.Click += (s, e) => Post(() => Register(true));
             fileBtn.Click += (s, e) => ChooseFile();
@@ -155,22 +163,25 @@ namespace BG3Trainer
             list.Columns.Add("", 30);           // 收藏
             list.Columns.Add("物品", 330);
             list.Columns.Add("UUID", 300);
-            favFont = new Font(Font.FontFamily, 10f);
             list.RetrieveVirtualItem += (s, e) =>
             {
                 if (e.ItemIndex < 0 || e.ItemIndex >= view.Count) { e.Item = new ListViewItem(new[] { "", "", "" }); return; }
                 var it = view[e.ItemIndex];
                 bool fav = Favorites.Has(it.Uuid);
-                var li = new ListViewItem(fav ? "♥" : "♡") { UseItemStyleForSubItems = false };
+                // 心形用图片画：收藏前后同一形状、同样大小，只是空心 / 实心（避免字体回退造成大小跳变）
+                var li = new ListViewItem("") { UseItemStyleForSubItems = false, ImageIndex = fav ? 1 : 0 };
                 var p = Theme.P;
-                li.ForeColor = fav ? p.Accent : p.HeartOff;
                 li.BackColor = p.Surface;
-                li.Font = favFont;
                 li.SubItems.Add(it.Name, p.Text, p.Surface, list.Font);
                 li.SubItems.Add(it.Uuid, p.Faint, p.Surface, list.Font);
                 e.Item = li;
             };
             // 点心形那一列：收藏 / 取消收藏
+            list.MouseMove += (s, e) =>
+            {
+                bool overHeart = e.X < list.Columns[0].Width && list.GetItemAt(e.X, e.Y) != null;
+                list.Cursor = overHeart ? Cursors.Hand : Cursors.Default;
+            };
             list.MouseClick += (s, e) =>
             {
                 if (e.Button != MouseButtons.Left) return;
@@ -277,11 +288,60 @@ namespace BG3Trainer
             list.EndUpdate();
         }
 
+        // 生成空心 / 实心两张心形图（按当前字号和主题；DPI 或主题变化时重建）
+        void EnsureHearts()
+        {
+            int size = Math.Max(10, (int)Math.Round(list.Font.Height * 0.8));
+            bool dark = Theme.P.IsDark;
+            if (hearts != null && size == heartSize && dark == heartDark) return;
+            var il = new ImageList { ColorDepth = ColorDepth.Depth32Bit, ImageSize = new Size(size, size) };
+            il.Images.Add(HeartBitmap(size, Theme.P.HeartOff, false));
+            il.Images.Add(HeartBitmap(size, Theme.P.HeartOn, true));
+            list.SmallImageList = il;
+            if (hearts != null) hearts.Dispose();
+            hearts = il; heartSize = size; heartDark = dark;
+            list.Invalidate();
+        }
+
+        static Bitmap HeartBitmap(int size, Color color, bool filled)
+        {
+            var bmp = new Bitmap(size, size, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            using (var g = Graphics.FromImage(bmp))
+            {
+                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
+                float pw = Math.Max(1.2f, size / 9f);
+                var r = new RectangleF(pw / 2 + 0.5f, pw / 2 + 1f, size - pw - 1f, size - pw - 1.5f);
+                using (var path = HeartPath(r))
+                using (var pen = new Pen(color, pw) { LineJoin = System.Drawing.Drawing2D.LineJoin.Round })
+                {
+                    if (filled) using (var b = new SolidBrush(color)) g.FillPath(b, path);
+                    g.DrawPath(pen, path);   // 实心也描同样的边，保证外轮廓完全一致
+                }
+            }
+            return bmp;
+        }
+
+        static System.Drawing.Drawing2D.GraphicsPath HeartPath(RectangleF r)
+        {
+            Func<float, float, PointF> P = (x, y) => new PointF(r.X + x * r.Width, r.Y + y * r.Height);
+            var gp = new System.Drawing.Drawing2D.GraphicsPath();
+            gp.AddBezier(P(0.5f, 0.95f), P(0.18f, 0.70f), P(0f, 0.50f), P(0f, 0.30f));
+            gp.AddBezier(P(0f, 0.30f), P(0f, 0.12f), P(0.14f, 0f), P(0.29f, 0f));
+            gp.AddBezier(P(0.29f, 0f), P(0.39f, 0f), P(0.46f, 0.06f), P(0.5f, 0.16f));
+            gp.AddBezier(P(0.5f, 0.16f), P(0.54f, 0.06f), P(0.61f, 0f), P(0.71f, 0f));
+            gp.AddBezier(P(0.71f, 0f), P(0.86f, 0f), P(1f, 0.12f), P(1f, 0.30f));
+            gp.AddBezier(P(1f, 0.30f), P(1f, 0.50f), P(0.82f, 0.70f), P(0.5f, 0.95f));
+            gp.CloseFigure();
+            return gp;
+        }
+
         void FitColumns()
         {
             int w = list.ClientSize.Width;
             if (w <= 0) return;
-            int favW = TextRenderer.MeasureText("♥", favFont).Width + 16;
+            EnsureHearts();
+            int favW = heartSize + (int)(14 * list.Font.Height / 16f);
             int uuidW = Math.Min(Math.Max(w / 2 - 10, 200), TextRenderer.MeasureText("00000000-0000-0000-0000-000000000000", list.Font).Width + 24);
             list.Columns[0].Width = favW;
             list.Columns[2].Width = uuidW;
@@ -387,7 +447,7 @@ namespace BG3Trainer
             countLabel.Text = q.Length == 0 && !favOnly.Checked ? string.Format("共 {0} 个", AllItems.Count) : string.Format("找到 {0} 个", view.Count);
 
             if (store == null) emptyHint.Text = "还没有载入物品表\n点右上角「换物品表…」选择 UUID 对照表";
-            else if (favOnly.Checked && Favorites.Count == 0) emptyHint.Text = "还没有收藏的物品\n点列表最左边的 ♡，或选中物品后按 Ctrl+D";
+            else if (favOnly.Checked && Favorites.Count == 0) emptyHint.Text = "还没有收藏的物品\n点列表最左边的心形，或选中物品后按 Ctrl+D";
             else if (ItemStore.IsUuid(q)) emptyHint.Text = "物品表里没有这个 UUID\n点右上角「添加物品…」把它加进去（Ctrl+N）";
             else if (favOnly.Checked) emptyHint.Text = "收藏里没有匹配「" + q + "」的物品";
             else emptyHint.Text = "没有匹配「" + q + "」的物品\n试试更短的关键词，或直接粘贴 UUID";
@@ -608,6 +668,103 @@ namespace BG3Trainer
             return k == St.Ok ? p.Ok : k == St.Busy ? p.Busy : k == St.Bad ? p.Bad : p.Idle;
         }
 
+        // =====================================================================
+        // 「⋯」菜单：主题 / 检查更新 / 关于
+        // =====================================================================
+        ContextMenuStrip moreMenu;
+
+        void BuildMoreMenu()
+        {
+            if (moreMenu == null) moreMenu = new ContextMenuStrip();
+            moreMenu.Items.Clear();
+            var theme = new ToolStripMenuItem("界面主题");
+            foreach (var m in new[] { ThemeMode.System, ThemeMode.Dark, ThemeMode.Light })
+            {
+                var mode = m;
+                string name = m == ThemeMode.System ? "跟随系统" : m == ThemeMode.Dark ? "深色" : "浅色";
+                var it = new ToolStripMenuItem(name) { Checked = Theme.Mode == m };
+                it.Click += (s, e) => { Theme.Set(mode); Log("界面主题：" + Theme.ModeName); };
+                theme.DropDownItems.Add(it);
+            }
+            moreMenu.Items.Add(theme);
+            moreMenu.Items.Add(new ToolStripSeparator());
+            moreMenu.Items.Add(new ToolStripMenuItem("检查更新…", null, (s, e) => CheckForUpdates(true)) { Enabled = !updating });
+            var auto = new ToolStripMenuItem("启动时自动检查更新") { Checked = Updater.AutoCheck, CheckOnClick = true };
+            auto.CheckedChanged += (s, e) => { Updater.AutoCheck = auto.Checked; Log(auto.Checked ? "已开启启动时自动检查更新" : "已关闭启动时自动检查更新"); };
+            moreMenu.Items.Add(auto);
+            moreMenu.Items.Add(new ToolStripSeparator());
+            moreMenu.Items.Add(new ToolStripMenuItem("在 GitHub 上查看（当前 v" + Updater.Current + "）", null, (s, e) =>
+            {
+                try { Process.Start(new ProcessStartInfo(Updater.RepoUrl + "/releases") { UseShellExecute = true }); } catch { }
+            }));
+            moreMenu.Renderer = Theme.MenuRendererFor(Theme.P);
+            theme.DropDown.Renderer = Theme.MenuRendererFor(Theme.P);   // 二级菜单不会继承，要单独设
+        }
+
+        // =====================================================================
+        // 自动更新
+        // =====================================================================
+        volatile bool updating;
+
+        // manual=true：用户点了「检查更新」，结果都要告诉用户；false：启动时静默检查
+        void CheckForUpdates(bool manual)
+        {
+            if (updating) return;
+            if (!Updater.NetworkAvailable)
+            {
+                if (manual) Log("没有可用的网络，无法检查更新");
+                return;
+            }
+            if (manual) Log("正在检查更新…");
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                UpdateInfo u = null; Exception err = null;
+                try { u = Updater.FetchLatest(8000); } catch (Exception ex) { err = ex; }
+                UI(() =>
+                {
+                    if (err != null) { if (manual) Log("检查更新失败：" + err.Message); return; }
+                    if (!Updater.IsNewer(u)) { if (manual) Log("已是最新版本 v" + Updater.Current); return; }
+                    if (!manual && u.Tag == Updater.SkippedTag) return;   // 用户跳过过这个版本
+                    using (var dlg = new UpdateDialog(u))
+                    {
+                        dlg.ShowDialog(this);
+                        if (dlg.Choice == UpdateChoice.Skip) { Updater.SkippedTag = u.Tag; Log("已跳过版本 " + u.Tag); }
+                        else if (dlg.Choice == UpdateChoice.Install) InstallUpdate(u);
+                        else Log("发现新版本 " + u.Tag + "，可在右上角「⋯」里随时更新");
+                    }
+                });
+            });
+        }
+
+        void InstallUpdate(UpdateInfo u)
+        {
+            updating = true;
+            Log("正在下载 " + u.Tag + "…");
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                try
+                {
+                    int lastLogged = -1;
+                    string exe = Updater.DownloadAndInstall(u, pct =>
+                    {
+                        if (pct / 25 != lastLogged) { lastLogged = pct / 25; Log(string.Format("下载更新 {0}%", pct)); }
+                    });
+                    Log("更新已安装，正在重启…");
+                    UI(() =>
+                    {
+                        try { Updater.Restart(exe); } catch (Exception ex) { Log("重启失败，请手动重新打开程序：" + ex.Message); updating = false; return; }
+                        Close();
+                    });
+                }
+                catch (Exception ex)
+                {
+                    updating = false;
+                    Log("更新失败：" + ex.Message);
+                    UI(() => MessageBox.Show(this, "更新失败：" + ex.Message + "\n\n当前版本不受影响，可以继续使用。", "更新失败", MessageBoxButtons.OK, MessageBoxIcon.Warning));
+                }
+            });
+        }
+
         // 应用当前主题（启动时、切换主题时、系统主题变化时）
         void ApplyTheme()
         {
@@ -615,7 +772,9 @@ namespace BG3Trainer
             Theme.Apply(this);
             statusText.ForeColor = StatusColor(lastSt);
             StyleSpawn();
-            tips.SetToolTip(themeBtn, "界面主题：" + Theme.ModeName + "（点击切换：跟随系统 / 深色 / 浅色）");
+            EnsureHearts();
+            tips.SetToolTip(themeBtn, "更多：界面主题、检查更新");
+            if (moreMenu != null) moreMenu.Renderer = Theme.MenuRendererFor(Theme.P);
             ResumeLayout(true);
             list.Invalidate();
             Invalidate(true);

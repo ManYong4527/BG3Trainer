@@ -22,8 +22,20 @@ UUID 对照表会自动在 exe 所在目录、当前目录、`Downloads` 里找�
 - 新物品按原文件的编码和换行追加到当前物品表 txt 末尾；第一次写入前自动备份为 `原文件名.txt.bak`
 
 ### 深色模式
-右上角 ◐ 按钮在「跟随系统 → 深色 → 浅色」之间切换，选择保存在 `%APPDATA%\BG3Trainer\theme.txt`。
+右上角「⋯」→「界面主题」选择跟随系统 / 深色 / 浅色，选择保存在 `%APPDATA%\BG3Trainer\theme.txt`。
 跟随系统时，Windows 切换浅色/深色会立即同步。标题栏、滚动条、表头、右键菜单都会一起变深（Win10 1809+）。
+
+### 自动更新
+启动约 4 秒后，若网络可用会在后台检查 [Releases](https://github.com/ManYong4527/BG3Trainer/releases) 的最新版本；
+发现新版本时询问「立即更新 / 跳过这个版本 / 以后再说」。也可以在「⋯」→「检查更新…」手动检查，或关闭自动检查。
+
+更新过程：下载 `BG3Trainer-vX.Y.Z.zip` → 核对同名 `.sha256` → 替换 exe 与配置文件（运行中的旧文件先改名为 `.old`，下次启动时清理）→ 自动重启。
+只接受本仓库 Release 的下载地址；收藏、主题等设置在 `%APPDATA%\BG3Trainer`，不受影响。
+
+## 发布新版本
+1. 修改 `BG3Trainer.csproj` 的 `<Version>` 和 `src/AssemblyInfo.cs` 里的版本号（两处一致）并提交
+2. 打标签推送：`git tag v1.3.1 && git push origin v1.3.1`
+3. GitHub Actions（`.github/workflows/release.yml`）会在 Windows 上编译、打包 zip、生成 sha256 并创建 Release，已安装的修改器随后会提示更新
 
 ### 快捷键
 | 按键 | 作用 |
@@ -54,6 +66,7 @@ UUID 对照表会自动在 exe 所在目录、当前目录、`Downloads` 里找�
 | `src/Core/Items.cs` | 物品表（UUID 主键、读取/追加写回、自动识别编码）、搜索、收藏 |
 | `src/AddItemDialog.cs` | 添加物品对话框（实时校验与查重） |
 | `src/MainForm.cs` | 界面、后台线程、自动连接与注册 |
+| `src/Updater.cs` / `src/UpdateDialog.cs` | 通过 GitHub Releases 检查、下载、校验并安装更新 |
 | `src/Theme.cs` | 浅色/深色配色、按角色给控件上色、深色标题栏/滚动条/表头/菜单 |
 
 ## 原理
