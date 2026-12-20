@@ -59,10 +59,23 @@ UUID 对照表会自动在 exe 所在目录、当前目录、`Downloads` 里找�
 - `dotnet build -c Release`（VS Code / Rider 直接打开文件夹即可）
 - 或双击 `build.bat`（只用 Windows 自带的 csc.exe，不需要 SDK）
 
+## 测试
+测试在 `tests/BG3Trainer.Tests`（NUnit 4），不需要游戏也能跑：游戏内存由 `Fakes/FakeMemory` 和 `Fakes/FakeGame` 模拟，
+按真实 bg3.exe 的字节布局搭出控制台代码、全局指针和命令表。
+
+- Windows：`dotnet test BG3Trainer.sln`（VS Code 装 C# Dev Kit 后可在「测试」面板里运行）
+- Linux / macOS：`tests/run-tests.sh`（dotnet 编译 + Mono 运行 NUnit 控制台）
+- GitHub Actions：每次推送自动运行（`.github/workflows/ci.yml`）；发布流程也会先跑测试，不通过不发布
+
+覆盖范围：命令表定位（静态全局 / 临时钩子）、清除 CE 残留钩子、按磁盘 exe 还原、注册命令、生成物品的参数、
+游戏状态判断、物品表读取与追加写回（编码 / 换行 / 查重 / 备份）、收藏、特征码、更新包解析 / 校验 / 安装。
+
 ## 代码结构
 | 文件 | 作用 |
 |---|---|
 | `src/Core/Native.cs` | Win32 API 声明 |
+| `src/Core/IProcessMemory.cs` | 进程内存接口（真实实现 Mem，测试用 FakeMemory） |
+| `src/Core/StatusLogic.cs` | 游戏状态判断（未读档 / 已读档未注册 / 注册失败 / 就绪） |
 | `src/Core/Mem.cs` | 进程内存读写、申请内存、读取模块 |
 | `src/Core/Aob.cs` | 特征码搜索 |
 | `src/Core/Game.cs` | 定位控制台命令表、注册命令、远程调用（GetHostCharacter / TemplateAddTo） |

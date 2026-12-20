@@ -16,7 +16,8 @@ namespace BG3Trainer.Core
     // ------------------------------------------------------------------ 游戏控制台
     public class Game : IDisposable
     {
-        readonly Mem m;
+        readonly IProcessMemory m;
+        readonly Func<bool> alive;
         long globalPtr;          // [[globalPtr]+8] = 命令表（静态模式）
         long hookSite, hookStub, hookSlot; byte[] hookOrig;   // 钩子模式
         long code, args, slotFn, slotSelf, strBase;           // 远程调用区
@@ -24,12 +25,23 @@ namespace BG3Trainer.Core
         public string Mode = "";
 
         const string SITE_ORIG = "3B ?? 2C 73 ?? 48 8B ?? ?? 48 8B";
-        const string SITE_HOOKED = "3B ?? 2C 73 ?? E9 ?? ?? ?? ?? ?? ?? ?? 48 8B";
+        // CE 的钩子把注入点 8 字节（48 8B 40 20 / 48 8B 3C D0 两条指令）整体换成 jmp+nop，后面紧跟的是 EB 02，
+        // 所以挂钩后的特征只能匹配到 jmp 本身，真伪由 Init 里对 stub 内容的校验来判断。
+        const string SITE_HOOKED = "3B ?? 2C 73 ?? E9 ?? ?? ?? ??";
 
         public Action<string> Log = s => { };
-        public readonly Process Proc;
-        public Game(Process p) { Proc = p; m = new Mem(p); }
-        public bool Alive { get { try { return !Proc.HasExited; } catch { return false; } } }
+        public readonly int Pid;
+
+        public Game(Process p) : this(new Mem(p), p.Id, () => { try { return !p.HasExited; } catch { return false; } }) { }
+
+        // 测试用：传入任意内存实现
+        public Game(IProcessMemory mem, int pid, Func<bool> isAlive)
+        {
+            m = mem; Pid = pid; alive = isAlive;
+        }
+
+        public bool Alive { get { return alive(); } }
+        public long GlobalPointerAddress { get { return globalPtr; } }   // 静态模式下命令表所在的全局变量地址（0 = 钩子模式）
         public int CommandsRegistered { get { return cmds.Count; } }
 
         public void Init()
@@ -90,7 +102,7 @@ namespace BG3Trainer.Core
             if (chosen < 0) chosen = sites[0];
 
             // 3) 远程调用区：代码 + 参数 + 字符串缓冲
-            long blk = m.Alloc(0x2000);
+            long blk = m.Alloc(0x2000, 0);
             if (blk == 0) throw new Exception("申请游戏内存失败");
             code = blk; args = blk + 0x100; slotFn = blk + 0x1C0; slotSelf = blk + 0x1C8; strBase = blk + 0x400;
             var sc = new List<byte>();
@@ -119,7 +131,7 @@ namespace BG3Trainer.Core
         // 在磁盘 exe 里找注入点 → 换算成 RVA → 对比内存，若被改过就用磁盘字节还原
         int LocateFromDisk(byte[] img)
         {
-            string path = m.Proc.MainModule.FileName;
+            string path = m.ModulePath;
             Log(string.Format("内存中未找到原始代码，改用磁盘文件对照：{0}", path));
             byte[] f = File.ReadAllBytes(path);
             int foff = -1;
@@ -285,16 +297,7 @@ namespace BG3Trainer.Core
             if (!cmds.TryGetValue(name, out c)) throw new Exception("命令未注册：" + name);
             m.WritePtr(slotFn, c.Fn);
             m.WritePtr(slotSelf, c.Self);
-            uint tid;
-            var th = Native.CreateRemoteThread(m.H, IntPtr.Zero, IntPtr.Zero, new IntPtr(code), IntPtr.Zero, 0, out tid);
-            if (th == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error(), "创建远程线程失败");
-            try
-            {
-                if (Native.WaitForSingleObject(th, 10000) != 0) throw new Exception("调用超时：" + name);
-                uint ec; Native.GetExitCodeThread(th, out ec);
-                return (int)(ec & 0xFF);
-            }
-            finally { Native.CloseHandle(th); }
+            return m.RemoteCall(code, 10000) & 0xFF;
         }
 
         public string GetHostCharacter()

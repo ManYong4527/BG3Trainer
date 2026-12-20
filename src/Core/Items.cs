@@ -144,36 +144,49 @@ namespace BG3Trainer.Core
         }
     }
 
-    // 收藏：只存 UUID，%APPDATA%\BG3Trainer\favorites.txt
-    public static class Favorites
+    // 收藏：只存 UUID，一行一个。FavoriteSet 可指定文件（便于测试），
+    // Favorites 是程序使用的默认实例：%APPDATA%\BG3Trainer\favorites.txt
+    public class FavoriteSet
     {
-        static readonly HashSet<string> set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        static string FilePath { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "BG3Trainer", "favorites.txt"); } }
+        readonly HashSet<string> set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        public readonly string FilePath;
 
-        public static int Count { get { return set.Count; } }
-        public static bool Has(string uuid) { return set.Contains(uuid); }
+        public FavoriteSet(string filePath) { FilePath = filePath; }
 
-        public static void Load()
+        public int Count { get { return set.Count; } }
+        public bool Has(string uuid) { return uuid != null && set.Contains(uuid.Trim()); }
+
+        public void Load()
         {
             set.Clear();
-            try
-            {
-                foreach (var l in File.ReadAllLines(FilePath, Encoding.UTF8))
-                    if (ItemStore.IsUuid(l)) set.Add(ItemStore.NormalizeUuid(l));
-            }
-            catch (FileNotFoundException) { }
-            catch (DirectoryNotFoundException) { }
+            if (!File.Exists(FilePath)) return;
+            foreach (var l in File.ReadAllLines(FilePath, Encoding.UTF8))
+                if (ItemStore.IsUuid(l)) set.Add(ItemStore.NormalizeUuid(l));
         }
 
-        public static void Set(string uuid, bool on)
+        public void Set(string uuid, bool on)
         {
+            if (!ItemStore.IsUuid(uuid)) return;
+            uuid = ItemStore.NormalizeUuid(uuid);
             if (on) set.Add(uuid); else set.Remove(uuid);
         }
 
-        public static void Save()
+        public void Save()
         {
             Directory.CreateDirectory(Path.GetDirectoryName(FilePath));
             File.WriteAllLines(FilePath, set.OrderBy(x => x).ToArray(), new UTF8Encoding(false));
         }
+    }
+
+    public static class Favorites
+    {
+        static readonly FavoriteSet Default = new FavoriteSet(
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "BG3Trainer", "favorites.txt"));
+
+        public static int Count { get { return Default.Count; } }
+        public static bool Has(string uuid) { return Default.Has(uuid); }
+        public static void Set(string uuid, bool on) { Default.Set(uuid, on); }
+        public static void Save() { Default.Save(); }
+        public static void Load() { try { Default.Load(); } catch { } }
     }
 }

@@ -33,12 +33,15 @@ jobs:
           "tag=v$v" >> $env:GITHUB_OUTPUT
 
       - name: 编译
-        run: dotnet build BG3Trainer.csproj -c Release -p:Version=${{ steps.ver.outputs.version }}
+        run: dotnet build BG3Trainer.sln -c Release -p:Version=${{ steps.ver.outputs.version }}
+
+      - name: 单元测试（不通过就不发布）
+        run: dotnet test BG3Trainer.sln -c Release --no-build --logger "console;verbosity=normal"
 
       - name: 打包
         shell: pwsh
         run: |
-          $exe = Get-ChildItem -Recurse bin -Filter BG3Trainer.exe | Select-Object -First 1
+          $exe = Get-Item bin/Release/net48/BG3Trainer.exe
           if (-not $exe) { throw "没有找到编译出的 BG3Trainer.exe" }
           New-Item -ItemType Directory dist | Out-Null
           Copy-Item $exe.FullName dist/

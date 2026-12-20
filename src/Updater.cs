@@ -104,12 +104,15 @@ namespace BG3Trainer
             return info;
         }
 
-        public static bool IsNewer(UpdateInfo u)
+        public static bool IsNewer(UpdateInfo u) { return IsNewer(u, Current); }
+
+        public static bool IsNewer(UpdateInfo u, Version current)
         {
-            return u != null && u.Version != null && u.ZipUrl != null && u.Version > Current;
+            return u != null && u.Version != null && u.ZipUrl != null && u.Version > current;
         }
 
-        static Version ParseVersion(string tag)
+        // "v1.3.1" / "1.3.1" / "v1.3.1-beta" → 1.3.1；无法解析返回 null
+        public static Version ParseVersion(string tag)
         {
             if (string.IsNullOrEmpty(tag)) return null;
             string t = tag.Trim().TrimStart('v', 'V');
@@ -134,39 +137,63 @@ namespace BG3Trainer
             string work = Path.Combine(Path.GetTempPath(), "BG3Trainer-update-" + u.Tag);
             if (Directory.Exists(work)) Directory.Delete(work, true);
             Directory.CreateDirectory(work);
-
-            string zip = Path.Combine(work, u.ZipName);
-            HttpDownload(u.ZipUrl, zip, progress);
-
-            if (u.ShaUrl != null)
+            try
             {
-                string expected = HttpGetString(u.ShaUrl, 15000).Trim().Split(new[] { ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)[0].ToLowerInvariant();
-                string actual;
-                using (var sha = SHA256.Create())
-                using (var fs = File.OpenRead(zip))
-                    actual = BitConverter.ToString(sha.ComputeHash(fs)).Replace("-", "").ToLowerInvariant();
-                if (actual != expected) throw new Exception("下载的更新包校验失败（SHA256 不一致），已取消更新");
+                string zip = Path.Combine(work, u.ZipName);
+                HttpDownload(u.ZipUrl, zip, progress);
+                string sha = u.ShaUrl != null ? ParseShaFile(HttpGetString(u.ShaUrl, 15000)) : null;
+                InstallFromZip(zip, sha, AppDir);
             }
-
-            string extract = Path.Combine(work, "files");
-            ZipFile.ExtractToDirectory(zip, extract);
-            string newExe = Path.Combine(extract, "BG3Trainer.exe");
-            if (!File.Exists(newExe)) throw new Exception("更新包里没有 BG3Trainer.exe");
-
-            // 替换：运行中的文件不能覆盖，但可以改名
-            foreach (var src in Directory.GetFiles(extract))
-            {
-                string dest = Path.Combine(AppDir, Path.GetFileName(src));
-                if (File.Exists(dest))
-                {
-                    string old = dest + ".old";
-                    if (File.Exists(old)) File.Delete(old);
-                    File.Move(dest, old);
-                }
-                File.Copy(src, dest);
-            }
-            try { Directory.Delete(work, true); } catch { }
+            finally { try { Directory.Delete(work, true); } catch { } }
             return ExePath;
+        }
+
+        // 校验 → 解压 → 替换 appDir 里的同名文件（旧文件改名为 .old）。
+        // expectedSha 为 null 时跳过校验；校验或解压失败时 appDir 不会被改动。
+        public static void InstallFromZip(string zipPath, string expectedSha, string appDir)
+        {
+            if (expectedSha != null)
+            {
+                string actual = Sha256OfFile(zipPath);
+                if (!string.Equals(actual, expectedSha, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("下载的更新包校验失败（SHA256 不一致），已取消更新");
+            }
+
+            string extract = Path.Combine(Path.GetTempPath(), "BG3Trainer-extract-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                ZipFile.ExtractToDirectory(zipPath, extract);
+                if (!File.Exists(Path.Combine(extract, "BG3Trainer.exe"))) throw new InvalidDataException("更新包里没有 BG3Trainer.exe");
+
+                // 运行中的文件不能覆盖，但可以改名
+                foreach (var src in Directory.GetFiles(extract))
+                {
+                    string dest = Path.Combine(appDir, Path.GetFileName(src));
+                    if (File.Exists(dest))
+                    {
+                        string old = dest + ".old";
+                        if (File.Exists(old)) File.Delete(old);
+                        File.Move(dest, old);
+                    }
+                    File.Copy(src, dest);
+                }
+            }
+            finally { try { Directory.Delete(extract, true); } catch { } }
+        }
+
+        // ".sha256" 文件内容："<64 位十六进制>  文件名"
+        public static string ParseShaFile(string text)
+        {
+            var first = (text ?? "").Trim().Split(new[] { ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            if (first.Length == 0 || first[0].Length != 64) throw new InvalidDataException("校验文件格式不正确");
+            return first[0].ToLowerInvariant();
+        }
+
+        public static string Sha256OfFile(string path)
+        {
+            using (var sha = SHA256.Create())
+            using (var fs = File.OpenRead(path))
+                return BitConverter.ToString(sha.ComputeHash(fs)).Replace("-", "").ToLowerInvariant();
         }
 
         public static void Restart(string exe)
@@ -175,9 +202,11 @@ namespace BG3Trainer
         }
 
         // 启动时清理上次更新留下的 .old
-        public static void CleanupOld()
+        public static void CleanupOld() { CleanupOld(AppDir); }
+
+        public static void CleanupOld(string appDir)
         {
-            try { foreach (var f in Directory.GetFiles(AppDir, "*.old")) try { File.Delete(f); } catch { } } catch { }
+            try { foreach (var f in Directory.GetFiles(appDir, "*.old")) try { File.Delete(f); } catch { } } catch { }
         }
 
         // ---------------------------------------------------------------- HTTP

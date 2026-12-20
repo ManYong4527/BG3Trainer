@@ -11,20 +11,23 @@ using System.Threading;
 
 namespace BG3Trainer.Core
 {
-    public class Mem : IDisposable
+    public class Mem : IProcessMemory
     {
         public readonly IntPtr H;
         public readonly Process Proc;
-        public readonly long ModBase;
-        public readonly int ModSize;
+        readonly long modBase;
+        readonly int modSize;
+        public long ModBase { get { return modBase; } }
+        public int ModSize { get { return modSize; } }
+        public string ModulePath { get { return Proc.MainModule.FileName; } }
 
         public Mem(Process p)
         {
             Proc = p;
             H = Native.OpenProcess(Native.PROCESS_ALL_ACCESS, false, p.Id);
             if (H == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error(), "打开游戏进程失败（试试右键→以管理员身份运行）");
-            ModBase = p.MainModule.BaseAddress.ToInt64();
-            ModSize = p.MainModule.ModuleMemorySize;
+            modBase = p.MainModule.BaseAddress.ToInt64();
+            modSize = p.MainModule.ModuleMemorySize;
         }
 
         public byte[] Read(long addr, int size)
@@ -34,23 +37,6 @@ namespace BG3Trainer.Core
             if (!Native.ReadProcessMemory(H, new IntPtr(addr), buf, new IntPtr(size), out r) || r.ToInt64() != size) return null;
             return buf;
         }
-        public long ReadPtr(long addr) { var b = Read(addr, 8); return b == null ? 0 : BitConverter.ToInt64(b, 0); }
-        public int ReadInt(long addr) { var b = Read(addr, 4); return b == null ? 0 : BitConverter.ToInt32(b, 0); }
-        public string ReadCString(long addr, int max = 256)
-        {
-            if (addr == 0) return null;
-            var b = Read(addr, max);
-            if (b == null)
-            {
-                // 可能跨页不可读，逐步缩短
-                for (int n = max / 2; n >= 16 && b == null; n /= 2) b = Read(addr, n);
-                if (b == null) return null;
-            }
-            int len = Array.IndexOf(b, (byte)0);
-            if (len < 0) len = b.Length;
-            return Encoding.UTF8.GetString(b, 0, len);
-        }
-
         public bool Write(long addr, byte[] data)
         {
             IntPtr w;
@@ -62,9 +48,8 @@ namespace BG3Trainer.Core
             Native.FlushInstructionCache(H, new IntPtr(addr), new IntPtr(data.Length));
             return ok;
         }
-        public bool WritePtr(long addr, long v) { return Write(addr, BitConverter.GetBytes(v)); }
 
-        public long Alloc(int size, long near = 0)
+        public long Alloc(int size, long near)
         {
             if (near == 0)
             {
@@ -109,6 +94,21 @@ namespace BG3Trainer.Core
                 a = regEnd;
             }
             return img;
+        }
+
+        public int RemoteCall(long entry, uint timeoutMs)
+        {
+            uint tid;
+            var th = Native.CreateRemoteThread(H, IntPtr.Zero, IntPtr.Zero, new IntPtr(entry), IntPtr.Zero, 0, out tid);
+            if (th == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error(), "创建远程线程失败");
+            try
+            {
+                if (Native.WaitForSingleObject(th, timeoutMs) != 0) throw new TimeoutException("游戏里的调用超时");
+                uint ec;
+                Native.GetExitCodeThread(th, out ec);
+                return (int)ec;
+            }
+            finally { Native.CloseHandle(th); }
         }
 
         public void Dispose() { Native.CloseHandle(H); }

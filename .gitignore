@@ -9,3 +9,5 @@ obj/
 *.bak
 # 物品表属于第三方数据，不随代码发布
 *uuid*.txt
+TestResults/
+TestResult.xml

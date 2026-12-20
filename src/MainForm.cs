@@ -33,8 +33,7 @@ namespace BG3Trainer
         NumericUpDown qty;
         System.Windows.Forms.Timer tick, searchDelay;
 
-        enum St { Idle, Busy, Ok, Bad }
-        St lastSt = St.Idle; string lastStatus = "正在查找游戏…";
+        GameState lastState = GameState.NoGame; string lastStatus = "正在查找游戏…";
         ToolTip tips;
 
         public MainForm()
@@ -624,8 +623,8 @@ namespace BG3Trainer
             if (game == null)
             {
                 var p = Process.GetProcessesByName("bg3").Concat(Process.GetProcessesByName("bg3_dx11")).FirstOrDefault();
-                if (p == null) { SetStatus(St.Idle, "没有检测到游戏，启动博德之门3 后会自动连接"); return; }
-                SetStatus(St.Busy, "正在连接游戏…");
+                if (p == null) { SetState(GameState.NoGame); return; }
+                SetState(GameState.Connecting);
                 var g = new Game(p);
                 g.Log = Log;
                 try
@@ -637,47 +636,27 @@ namespace BG3Trainer
                 catch (Exception ex)
                 {
                     g.Dispose();
-                    SetStatus(St.Bad, "连接失败：" + ex.Message);
+                    SetState(GameState.ConnectFailed);
                     Log("连接失败：" + ex.Message);
                     Thread.Sleep(3000);
                     return;
                 }
             }
-            // ---- 游戏已连接：区分「没加载存档 / 存档已加载未注册 / 注册失败 / 就绪」
-            int n = game.CommandCount();
-            if (n <= 0)
+            // ---- 游戏已连接：由 StatusLogic 决定状态（未读档 / 已读档未注册 / 注册失败 / 就绪）
+            var d = StatusLogic.Decide(game.CommandCount(), game.Registered, game.RegisteredAtCount, failedAtCount);
+            if (d.ResetRegistration)
             {
-                if (game.Registered)
-                {
-                    game.ResetRegistration();
-                    Log("存档已卸载（可能回到了主菜单），等待重新读档");
-                }
-                failedAtCount = 0;
-                SetStatus(St.Busy, "已连接游戏，还没加载存档：请在游戏里读档", false);
-                return;
+                game.ResetRegistration();
+                Log("存档已卸载（可能回到了主菜单），等待重新读档");
             }
-            if (!game.Registered)
-            {
-                if (failedAtCount == n) return;   // 同一份命令表已经注册失败过：保持红色提示，等用户按 F5 重试
-                SetStatus(St.Busy, "存档已加载，正在注册命令…（点这里或按 F5 立即注册）", true);
-                Register(false);
-                return;
-            }
-            if (n != game.RegisteredAtCount)
-            {
-                Log(string.Format("命令表有变化（{0} → {1}，可能换了存档），重新注册", game.RegisteredAtCount, n));
-                Register(false);
-                return;
-            }
-            SetStatus(St.Ok, ReadyText(), false);
+            if (d.State == GameState.WaitingForSave) failedAtCount = 0;
+            if (d.CommandTableChanged)
+                Log(string.Format("命令表有变化（{0} → {1}，可能换了存档），重新注册", game.RegisteredAtCount, game.CommandCount()));
+            SetState(d.State);
+            if (d.Register) Register(false);
         }
 
         int failedAtCount;
-
-        string ReadyText()
-        {
-            return string.Format("已就绪，可以生成物品（{0} 条命令）", game.CommandsRegistered);
-        }
 
         void Register(bool manual)
         {
@@ -689,7 +668,7 @@ namespace BG3Trainer
             int n = game.CommandCount();
             if (n <= 0)
             {
-                SetStatus(St.Busy, "已连接游戏，还没加载存档：请在游戏里读档", false);
+                SetState(GameState.WaitingForSave);
                 if (manual) Log("还没加载存档，读档后会自动注册");
                 return;
             }
@@ -698,12 +677,12 @@ namespace BG3Trainer
             {
                 failedAtCount = 0;
                 Log(string.Format("命令已注册（{0} 条）", game.CommandsRegistered));
-                SetStatus(St.Ok, ReadyText(), false);
+                SetState(GameState.Ready);
             }
             else
             {
                 failedAtCount = n;
-                SetStatus(St.Bad, "存档已加载，但注册命令失败：点这里或按 F5 重试", true);
+                SetState(GameState.RegisterFailed);
                 Log("注册失败：命令表里没找到 TemplateAddTo / GetHostCharacter（可能存档还没完全加载，稍后按 F5 重试）");
             }
         }
@@ -719,23 +698,32 @@ namespace BG3Trainer
 
         bool statusActionable;
 
-        // actionable：状态文字可点击（点了就立即注册命令）
-        void SetStatus(St k, string text, bool actionable = false)
+        void SetState(GameState st)
         {
+            int n = game != null ? game.CommandsRegistered : 0;
             UI(() =>
             {
-                lastSt = k; lastStatus = text; statusActionable = actionable;
-                statusText.Text = "●  " + text;
-                statusText.ForeColor = StatusColor(k);
-                statusText.Cursor = actionable ? Cursors.Hand : Cursors.Default;
-                tips.SetToolTip(statusText, actionable ? "点击立即注册命令（F5）" : "");
+                lastState = st;
+                lastStatus = StatusLogic.Message(st, n);
+                statusActionable = StatusLogic.IsActionable(st);
+                statusText.Text = "●  " + lastStatus;
+                statusText.ForeColor = StatusColor(st);
+                statusText.Cursor = statusActionable ? Cursors.Hand : Cursors.Default;
+                tips.SetToolTip(statusText, statusActionable ? "点击立即注册命令（F5）" : "");
             });
         }
 
-        static Color StatusColor(St k)
+        static Color StatusColor(GameState s)
         {
             var p = Theme.P;
-            return k == St.Ok ? p.Ok : k == St.Busy ? p.Busy : k == St.Bad ? p.Bad : p.Idle;
+            switch (s)
+            {
+                case GameState.Ready: return p.Ok;
+                case GameState.ConnectFailed:
+                case GameState.RegisterFailed: return p.Bad;
+                case GameState.NoGame: return p.Idle;
+                default: return p.Busy;
+            }
         }
 
         // =====================================================================
@@ -883,7 +871,7 @@ namespace BG3Trainer
         {
             SuspendLayout();
             Theme.Apply(this);
-            statusText.ForeColor = StatusColor(lastSt);
+            statusText.ForeColor = StatusColor(lastState);
             StyleSpawn();
             EnsureHearts();
             ResumeLayout(true);
