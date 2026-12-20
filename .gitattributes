@@ -1,0 +1,20 @@
+# 统一换行：仓库里存 LF，签出时按类型转换
+* text=auto
+
+# Windows 批处理必须是 CRLF，否则多行括号等写法可能执行出错
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# 源码与项目文件
+*.cs       text diff=csharp
+*.csproj   text
+*.config   text
+*.manifest text
+*.rc       text
+*.md       text
+
+# 二进制
+*.exe binary
+*.res binary
+*.png binary
+*.ico binary
