@@ -184,7 +184,8 @@ namespace BG3Trainer
                 HeaderTheme(lv, p.IsDark);
             }
 
-            if (c.ContextMenuStrip != null) c.ContextMenuStrip.Renderer = new MenuRenderer(p);
+            if (c is ToolStrip) ThemeToolStrip((ToolStrip)c, p);
+            if (c.ContextMenuStrip != null) ThemeToolStrip(c.ContextMenuStrip, p);
 
             foreach (Control child in c.Controls) ApplyOne(child, p);
         }
@@ -246,6 +247,33 @@ namespace BG3Trainer
 
         public static ToolStripRenderer MenuRendererFor(Palette p) { return new MenuRenderer(p); }
 
+        // 悬浮提示跟随主题（自绘）
+        public static void HookToolTip(ToolTip tt)
+        {
+            tt.OwnerDraw = true;
+            tt.Draw += (s, e) =>
+            {
+                var p = P;
+                using (var bg = new SolidBrush(p.IsDark ? p.Header : Color.FromArgb(0xFF, 0xFF, 0xFF))) e.Graphics.FillRectangle(bg, e.Bounds);
+                using (var pen = new Pen(p.Border)) e.Graphics.DrawRectangle(pen, new Rectangle(e.Bounds.X, e.Bounds.Y, e.Bounds.Width - 1, e.Bounds.Height - 1));
+                TextRenderer.DrawText(e.Graphics, e.ToolTipText, e.Font, e.Bounds, p.Text,
+                    TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter | TextFormatFlags.NoPrefix);
+            };
+        }
+
+        // 菜单栏 / 右键菜单及其所有子菜单（子菜单不会继承渲染器，要逐级设置）
+        public static void ThemeToolStrip(ToolStrip ts, Palette p)
+        {
+            ts.Renderer = new MenuRenderer(p);
+            ts.BackColor = ts is MenuStrip ? p.Bg : p.Surface;
+            ts.ForeColor = p.Text;
+            foreach (ToolStripItem item in ts.Items)
+            {
+                var mi = item as ToolStripMenuItem;
+                if (mi != null && mi.HasDropDownItems) ThemeToolStrip(mi.DropDown, p);
+            }
+        }
+
         // ------------------------------------------------------------------ 右键菜单
         class MenuRenderer : ToolStripProfessionalRenderer
         {
@@ -256,6 +284,20 @@ namespace BG3Trainer
                 e.TextColor = e.Item.Enabled ? p.Text : p.DisabledText;
                 base.OnRenderItemText(e);
             }
+            // 菜单项背景自己画：不依赖各运行时对配色表的支持程度
+            protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e)
+            {
+                var it = e.Item;
+                if (!it.Enabled || (!it.Selected && !it.Pressed)) return;
+                var r = it.IsOnDropDown ? new Rectangle(3, 1, it.Width - 5, it.Height - 2) : new Rectangle(0, 0, it.Width, it.Height);
+                using (var b = new SolidBrush(it.Pressed && !it.IsOnDropDown ? p.Surface : p.ButtonHover))
+                    e.Graphics.FillRectangle(b, r);
+            }
+            protected override void OnRenderArrow(ToolStripArrowRenderEventArgs e)
+            {
+                e.ArrowColor = p.Muted;
+                base.OnRenderArrow(e);
+            }
         }
 
         class Colors : ProfessionalColorTable
@@ -263,6 +305,17 @@ namespace BG3Trainer
             readonly Palette p;
             public Colors(Palette p) { this.p = p; UseSystemColors = false; }
             public override Color ToolStripDropDownBackground { get { return p.Surface; } }
+            public override Color MenuStripGradientBegin { get { return p.Bg; } }
+            public override Color MenuStripGradientEnd { get { return p.Bg; } }
+            public override Color MenuItemSelectedGradientBegin { get { return p.ButtonHover; } }
+            public override Color MenuItemSelectedGradientEnd { get { return p.ButtonHover; } }
+            public override Color MenuItemPressedGradientBegin { get { return p.Surface; } }
+            public override Color MenuItemPressedGradientMiddle { get { return p.Surface; } }
+            public override Color MenuItemPressedGradientEnd { get { return p.Surface; } }
+            public override Color CheckBackground { get { return p.ButtonHover; } }
+            public override Color CheckSelectedBackground { get { return p.ButtonHover; } }
+            public override Color CheckPressedBackground { get { return p.ButtonHover; } }
+            public override Color ToolStripBorder { get { return p.Bg; } }
             public override Color ImageMarginGradientBegin { get { return p.Surface; } }
             public override Color ImageMarginGradientMiddle { get { return p.Surface; } }
             public override Color ImageMarginGradientEnd { get { return p.Surface; } }

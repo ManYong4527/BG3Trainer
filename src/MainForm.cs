@@ -25,7 +25,8 @@ namespace BG3Trainer
 
         // ---------------- 控件
         Label statusText, countLabel, selLabel;
-        Button regBtn, fileBtn, spawnBtn, addBtn;
+        Button spawnBtn, plusBtn;
+        MenuStrip menuBar;
         CheckBox favOnly;
         TextBox search, logBox;
         ListView list;
@@ -34,7 +35,7 @@ namespace BG3Trainer
 
         enum St { Idle, Busy, Ok, Bad }
         St lastSt = St.Idle; string lastStatus = "正在查找游戏…";
-        Button themeBtn; ToolTip tips;
+        ToolTip tips;
 
         public MainForm()
         {
@@ -83,25 +84,26 @@ namespace BG3Trainer
         const int Gap = 8;          // 同一行内控件间距
         const int RowGap = 10;      // 行与行之间
         // 颜色全部来自 Theme.P（浅色 / 深色两套配色，见 Theme.cs）
+        bool hoverHeart;
         ImageList hearts; int heartSize; bool heartDark;
 
-        // 单一网格：6 列，所有行都在这一个 TableLayoutPanel 里，靠跨列组合。
-        //  c0 auto | c1 auto | c2 auto | c3 填充(100%) | c4 auto | c5 auto | c6 auto | c7 auto
-        //  [● 状态文字 ─────────────────────────][添加物品…][重新注册][换物品表…][⋯]
-        //  [搜索框 ─────────────────────────────][只看收藏(N)][   共 N 个   ]
-        //  [♥][物品][UUID] 列表 ─────────────────────────────────────────────
-        //  [数量][  1 ▲▼][1 5 10 50 99][已选 N 个 ──────][     生成到背包      ]
-        //  [日志 ───────────────────────────────────────────────────────]
+        // 顶部是传统菜单栏（文件 / 游戏 / 视图 / 帮助），下面是单一网格：
+        //  c0 auto | c1 auto | c2 auto | c3 填充(100%) | c4 auto | c5 auto | c6 auto
+        //  （自动宽度的列里不放跨列的自动大小控件：WinForms 不会给它分配宽度）
+        //  [● 状态文字 ──────────────────────────────────────────────────────────]
+        //  [搜索框 ─────────────────────────────────][+][只看收藏(N)][  共 N 个  ]
+        //  [♥][物品][UUID] 列表 ──────────────────────────────────────────────────
+        //  [数量][  1 ▲▼][1 5 10 50 99][已选 N 个 ──────][      生成到背包       ]
+        //  [日志 ─────────────────────────────────────────────────────────────────]
         // 不嵌套自动大小的面板 → 宽度一定跟随窗口；
         // 不写死上下边距，交给单元格垂直居中 → 任何 DPI 下标签与输入框都对齐。
         void BuildUi()
         {
-            var g = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 8, RowCount = 5, Padding = new Padding(12, 10, 12, 12) };
+            var g = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 7, RowCount = 5, Padding = new Padding(12, 10, 12, 12) };
             g.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             g.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             g.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             g.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            g.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             g.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             g.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             g.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -111,6 +113,9 @@ namespace BG3Trainer
             g.RowStyles.Add(new RowStyle(SizeType.AutoSize));        // 操作
             g.RowStyles.Add(new RowStyle(SizeType.Percent, 24));     // 日志
             Controls.Add(g);
+            tips = new ToolTip { AutoPopDelay = 8000, InitialDelay = 500 };
+            Theme.HookToolTip(tips);
+            BuildMenuBar();          // 菜单栏后加入，停靠在最上方
 
             // ---------------- 第 0 行：状态
             // 状态：圆点和文字放在同一个标签里；不自动调整大小、左右锚定，避免跨列时撑宽其它列
@@ -118,21 +123,7 @@ namespace BG3Trainer
                                      Anchor = AnchorStyles.Left | AnchorStyles.Right, Tag = "status",
                                      Font = new Font(Font.FontFamily, 10f, FontStyle.Bold), Margin = new Padding(0, 0, Gap, RowGap) };
             statusText.Height = TextRenderer.MeasureText("●Ag", statusText.Font).Height + 8;
-            regBtn = new Button { Text = "重新注册", AutoSize = true, Anchor = AnchorStyles.Right, Margin = new Padding(0, 0, Gap, RowGap) };
-            fileBtn = new Button { Text = "换物品表…", AutoSize = true, Anchor = AnchorStyles.Right, Margin = new Padding(0, 0, Gap, RowGap) };
-            themeBtn = new Button { Text = "⋯", AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, MinimumSize = new Size(32, 0),
-                                    Anchor = AnchorStyles.Right, Margin = new Padding(0, 0, 0, RowGap) };
-            themeBtn.Click += (s, e) => { BuildMoreMenu(); moreMenu.Show(themeBtn, new Point(themeBtn.Width - moreMenu.Width, themeBtn.Height)); };
-            tips = new ToolTip();
-            regBtn.Click += (s, e) => Post(() => Register(true));
-            fileBtn.Click += (s, e) => ChooseFile();
-            addBtn = new Button { Text = "添加物品…", AutoSize = true, Anchor = AnchorStyles.Right, Margin = new Padding(0, 0, Gap, RowGap) };
-            addBtn.Click += (s, e) => AddItem();
-            g.Controls.Add(statusText, 0, 0); g.SetColumnSpan(statusText, 4);
-            g.Controls.Add(addBtn, 4, 0);
-            g.Controls.Add(regBtn, 5, 0);
-            g.Controls.Add(fileBtn, 6, 0);
-            g.Controls.Add(themeBtn, 7, 0);
+            g.Controls.Add(statusText, 0, 0); g.SetColumnSpan(statusText, 7);
 
             // ---------------- 第 1 行：搜索
             search = new TextBox { Anchor = AnchorStyles.Left | AnchorStyles.Right, Font = new Font(Font.FontFamily, 11f),
@@ -148,9 +139,20 @@ namespace BG3Trainer
             countLabel = new Label { AutoSize = true, Anchor = AnchorStyles.Right, Tag = "muted", Margin = new Padding(0, 0, 0, Gap) };
             favOnly = new CheckBox { Text = "只看收藏", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0, 0, Gap, Gap) };
             favOnly.CheckedChanged += (s, e) => Refilter();
+            // 「+」：添加物品，和搜索框等高的方形按钮
+            plusBtn = new Button { Text = "+", AutoSize = false, Anchor = AnchorStyles.Left | AnchorStyles.Top | AnchorStyles.Bottom,
+                                   Font = new Font(Font.FontFamily, 12f, FontStyle.Bold), Margin = new Padding(0, 0, Gap + 4, Gap),
+                                   TextAlign = ContentAlignment.MiddleCenter, Padding = new Padding(0) };
+            plusBtn.Click += (s, e) => AddItem();
+            plusBtn.SizeChanged += (s, e) => { if (plusBtn.Width != plusBtn.Height) plusBtn.Width = plusBtn.Height; };
+            tips.SetToolTip(plusBtn, "添加物品：手动输入名称和 UUID，保存到物品表（Ctrl+N）");
+            tips.SetToolTip(search, "按名称或 UUID 搜索，多个关键词用空格隔开（Ctrl+F）；回车跳到列表");
+            tips.SetToolTip(favOnly, "只显示收藏的物品");
+
             g.Controls.Add(search, 0, 1); g.SetColumnSpan(search, 4);
-            g.Controls.Add(favOnly, 4, 1);
-            g.Controls.Add(countLabel, 5, 1); g.SetColumnSpan(countLabel, 3);
+            g.Controls.Add(plusBtn, 4, 1);
+            g.Controls.Add(favOnly, 5, 1);
+            g.Controls.Add(countLabel, 6, 1);
             HandleCreated += (s, e) => SetCue(search, "输入物品名或 UUID 搜索，多个关键词用空格隔开");
 
             // ---------------- 第 2 行：列表
@@ -180,7 +182,12 @@ namespace BG3Trainer
             list.MouseMove += (s, e) =>
             {
                 bool overHeart = e.X < list.Columns[0].Width && list.GetItemAt(e.X, e.Y) != null;
-                list.Cursor = overHeart ? Cursors.Hand : Cursors.Default;
+                if (overHeart != hoverHeart)
+                {
+                    hoverHeart = overHeart;
+                    list.Cursor = overHeart ? Cursors.Hand : Cursors.Default;
+                    tips.SetToolTip(list, overHeart ? "点击收藏 / 取消收藏（Ctrl+D）" : "");
+                }
             };
             list.MouseClick += (s, e) =>
             {
@@ -211,7 +218,7 @@ namespace BG3Trainer
                 favItem.Text = sel.All(x => Favorites.Has(x.Uuid)) ? "取消收藏" : "收藏";
             };
             list.ContextMenuStrip = menu;
-            g.Controls.Add(list, 0, 2); g.SetColumnSpan(list, 8);
+            g.Controls.Add(list, 0, 2); g.SetColumnSpan(list, 7);
 
             // 列表为空时的提示（叠在列表上）
             emptyHint = new Label { AutoSize = false, TextAlign = ContentAlignment.MiddleCenter, Tag = "hint",
@@ -232,6 +239,7 @@ namespace BG3Trainer
                 var b = new Button { Text = n.ToString(), AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
                                      MinimumSize = new Size(38, 0), Margin = new Padding(0, 0, 4, 0) };
                 b.Click += (s, e) => qty.Value = v;
+                tips.SetToolTip(b, "数量设为 " + n);
                 quick.Controls.Add(b);
             }
 
@@ -247,13 +255,15 @@ namespace BG3Trainer
             };
             spawnBtn.FlatAppearance.BorderSize = 0;
             spawnBtn.Click += (s, e) => Spawn();
+            tips.SetToolTip(spawnBtn, "把选中的物品按数量放进当前角色的背包（也可以双击物品或按回车）");
+            tips.SetToolTip(qty, "每个选中物品生成的数量");
             StyleSpawn();
 
             g.Controls.Add(qtyLabel, 0, 3);
             g.Controls.Add(qty, 1, 3);
             g.Controls.Add(quick, 2, 3);
             g.Controls.Add(selLabel, 3, 3);
-            g.Controls.Add(spawnBtn, 4, 3); g.SetColumnSpan(spawnBtn, 4);
+            g.Controls.Add(spawnBtn, 4, 3); g.SetColumnSpan(spawnBtn, 3);
 
             // ---------------- 第 4 行：日志
             logBox = new TextBox
@@ -261,7 +271,7 @@ namespace BG3Trainer
                 Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical,
                 Tag = "log", Margin = new Padding(0)
             };
-            g.Controls.Add(logBox, 0, 4); g.SetColumnSpan(logBox, 8);
+            g.Controls.Add(logBox, 0, 4); g.SetColumnSpan(logBox, 7);
         }
 
         Label emptyHint;
@@ -351,7 +361,6 @@ namespace BG3Trainer
         void OnKey(object s, KeyEventArgs e)
         {
             if (e.Control && e.KeyCode == Keys.F) { search.Focus(); search.SelectAll(); e.SuppressKeyPress = true; }
-            else if (e.Control && e.KeyCode == Keys.N) { AddItem(); e.SuppressKeyPress = true; }
             else if (e.KeyCode == Keys.Escape && search.Focused && search.Text.Length > 0) { search.Clear(); e.SuppressKeyPress = true; }
         }
 
@@ -669,36 +678,79 @@ namespace BG3Trainer
         }
 
         // =====================================================================
-        // 「⋯」菜单：主题 / 检查更新 / 关于
+        // 菜单栏：文件 / 游戏 / 视图 / 帮助
         // =====================================================================
-        ContextMenuStrip moreMenu;
-
-        void BuildMoreMenu()
+        ToolStripMenuItem Item(string text, Keys keys, string tip, EventHandler click)
         {
-            if (moreMenu == null) moreMenu = new ContextMenuStrip();
-            moreMenu.Items.Clear();
-            var theme = new ToolStripMenuItem("界面主题");
+            var it = new ToolStripMenuItem(text, null, click) { ToolTipText = tip };
+            if (keys != Keys.None) it.ShortcutKeys = keys;
+            return it;
+        }
+
+        void BuildMenuBar()
+        {
+            menuBar = new MenuStrip { Dock = DockStyle.Top, ShowItemToolTips = true, Padding = new Padding(6, 2, 0, 2) };
+
+            var file = new ToolStripMenuItem("文件(&F)");
+            file.DropDownItems.Add(Item("添加物品…", Keys.Control | Keys.N, "手动输入名称和 UUID，保存到当前物品表", (s, e) => AddItem()));
+            file.DropDownItems.Add(Item("换物品表…", Keys.Control | Keys.O, "选择另一个 UUID 对照表 txt", (s, e) => ChooseFile()));
+            file.DropDownItems.Add(Item("打开物品表所在文件夹", Keys.None, "在资源管理器里显示当前物品表文件", (s, e) => RevealItemFile()));
+            file.DropDownItems.Add(new ToolStripSeparator());
+            file.DropDownItems.Add(Item("退出", Keys.Alt | Keys.F4, null, (s, e) => Close()));
+
+            var gameM = new ToolStripMenuItem("游戏(&G)");
+            gameM.DropDownItems.Add(Item("重新注册命令", Keys.F5, "读档或换存档后生成没反应时使用", (s, e) => Post(() => Register(true))));
+
+            var viewM = new ToolStripMenuItem("视图(&V)");
+            var favItem = Item("只看收藏", Keys.Control | Keys.Shift | Keys.F, "只显示收藏的物品", (s, e) => favOnly.Checked = !favOnly.Checked);
+            viewM.DropDownItems.Add(favItem);
+            viewM.DropDownItems.Add(new ToolStripSeparator());
+            var themeM = new ToolStripMenuItem("界面主题") { ToolTipText = "跟随 Windows，或固定深色 / 浅色" };
             foreach (var m in new[] { ThemeMode.System, ThemeMode.Dark, ThemeMode.Light })
             {
                 var mode = m;
                 string name = m == ThemeMode.System ? "跟随系统" : m == ThemeMode.Dark ? "深色" : "浅色";
-                var it = new ToolStripMenuItem(name) { Checked = Theme.Mode == m };
-                it.Click += (s, e) => { Theme.Set(mode); Log("界面主题：" + Theme.ModeName); };
-                theme.DropDownItems.Add(it);
+                var it = new ToolStripMenuItem(name, null, (s, e) => { Theme.Set(mode); Log("界面主题：" + Theme.ModeName); }) { Tag = mode };
+                themeM.DropDownItems.Add(it);
             }
-            moreMenu.Items.Add(theme);
-            moreMenu.Items.Add(new ToolStripSeparator());
-            moreMenu.Items.Add(new ToolStripMenuItem("检查更新…", null, (s, e) => CheckForUpdates(true)) { Enabled = !updating });
-            var auto = new ToolStripMenuItem("启动时自动检查更新") { Checked = Updater.AutoCheck, CheckOnClick = true };
-            auto.CheckedChanged += (s, e) => { Updater.AutoCheck = auto.Checked; Log(auto.Checked ? "已开启启动时自动检查更新" : "已关闭启动时自动检查更新"); };
-            moreMenu.Items.Add(auto);
-            moreMenu.Items.Add(new ToolStripSeparator());
-            moreMenu.Items.Add(new ToolStripMenuItem("在 GitHub 上查看（当前 v" + Updater.Current + "）", null, (s, e) =>
+            viewM.DropDownItems.Add(themeM);
+            viewM.DropDownOpening += (s, e) =>
             {
-                try { Process.Start(new ProcessStartInfo(Updater.RepoUrl + "/releases") { UseShellExecute = true }); } catch { }
-            }));
-            moreMenu.Renderer = Theme.MenuRendererFor(Theme.P);
-            theme.DropDown.Renderer = Theme.MenuRendererFor(Theme.P);   // 二级菜单不会继承，要单独设
+                favItem.Checked = favOnly.Checked;
+                foreach (ToolStripMenuItem it in themeM.DropDownItems) it.Checked = (ThemeMode)it.Tag == Theme.Mode;
+            };
+
+            var help = new ToolStripMenuItem("帮助(&H)");
+            var check = Item("检查更新…", Keys.None, "从 GitHub 查询是否有新版本", (s, e) => CheckForUpdates(true));
+            var auto = new ToolStripMenuItem("启动时自动检查更新") { CheckOnClick = true, ToolTipText = "有网络时，启动后在后台检查一次" };
+            auto.CheckedChanged += (s, e) =>
+            {
+                if (Updater.AutoCheck == auto.Checked) return;
+                Updater.AutoCheck = auto.Checked;
+                Log(auto.Checked ? "已开启启动时自动检查更新" : "已关闭启动时自动检查更新");
+            };
+            help.DropDownItems.Add(check);
+            help.DropDownItems.Add(auto);
+            help.DropDownItems.Add(new ToolStripSeparator());
+            help.DropDownItems.Add(Item("在 GitHub 上查看", Keys.None, Updater.RepoUrl, (s, e) => OpenUrl(Updater.RepoUrl)));
+            help.DropDownItems.Add(Item("关于 BG3Trainer", Keys.None, null, (s, e) =>
+                MessageBox.Show(this, "BG3Trainer v" + Updater.Current + "\n博德之门3 独立修改器\n\n" + Updater.RepoUrl, "关于", MessageBoxButtons.OK, MessageBoxIcon.Information)));
+            help.DropDownOpening += (s, e) => { check.Enabled = !updating; auto.Checked = Updater.AutoCheck; };
+
+            menuBar.Items.AddRange(new ToolStripItem[] { file, gameM, viewM, help });
+            MainMenuStrip = menuBar;
+            Controls.Add(menuBar);
+        }
+
+        void RevealItemFile()
+        {
+            if (store == null) { Log("还没有载入物品表"); return; }
+            try { Process.Start("explorer.exe", "/select,\"" + store.FilePath + "\""); } catch (Exception ex) { Log("打开文件夹失败：" + ex.Message); }
+        }
+
+        static void OpenUrl(string url)
+        {
+            try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); } catch { }
         }
 
         // =====================================================================
@@ -730,7 +782,7 @@ namespace BG3Trainer
                         dlg.ShowDialog(this);
                         if (dlg.Choice == UpdateChoice.Skip) { Updater.SkippedTag = u.Tag; Log("已跳过版本 " + u.Tag); }
                         else if (dlg.Choice == UpdateChoice.Install) InstallUpdate(u);
-                        else Log("发现新版本 " + u.Tag + "，可在右上角「⋯」里随时更新");
+                        else Log("发现新版本 " + u.Tag + "，可以在「帮助 → 检查更新」里随时更新");
                     }
                 });
             });
@@ -773,8 +825,6 @@ namespace BG3Trainer
             statusText.ForeColor = StatusColor(lastSt);
             StyleSpawn();
             EnsureHearts();
-            tips.SetToolTip(themeBtn, "更多：界面主题、检查更新");
-            if (moreMenu != null) moreMenu.Renderer = Theme.MenuRendererFor(Theme.P);
             ResumeLayout(true);
             list.Invalidate();
             Invalidate(true);
