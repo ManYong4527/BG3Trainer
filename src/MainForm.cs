@@ -1,0 +1,675 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Windows.Forms;
+using BG3Trainer.Core;
+
+namespace BG3Trainer
+{
+    public class MainForm : Form
+    {
+        // ---------------- 状态
+        ItemStore store;
+        List<Item> AllItems { get { return store != null ? store.All : new List<Item>(); } }
+        List<Item> view = new List<Item>();
+        Game game;
+        volatile bool busy;
+        readonly BlockingCollection<Action> work = new BlockingCollection<Action>();
+        Thread worker;
+
+        // ---------------- 控件
+        Label statusText, countLabel, selLabel;
+        Button regBtn, fileBtn, spawnBtn, addBtn;
+        CheckBox favOnly;
+        TextBox search, logBox;
+        ListView list;
+        NumericUpDown qty;
+        System.Windows.Forms.Timer tick, searchDelay;
+
+        enum St { Idle, Busy, Ok, Bad }
+        St lastSt = St.Idle; string lastStatus = "正在查找游戏…";
+        Button themeBtn; ToolTip tips;
+
+        public MainForm()
+        {
+            SuspendLayout();
+            // 以 96 DPI 为设计基准，运行时按屏幕 DPI 等比缩放
+            AutoScaleDimensions = new SizeF(96F, 96F);
+            AutoScaleMode = AutoScaleMode.Dpi;
+            Text = "博德之门3 修改器";
+            Font = new Font("Microsoft YaHei UI", 9f);
+            ClientSize = new Size(780, 640);
+            MinimumSize = new Size(600, 460);
+            StartPosition = FormStartPosition.CenterScreen;
+            KeyPreview = true;
+            BuildUi();
+            ResumeLayout(false);
+            PerformLayout();
+
+            worker = new Thread(WorkerLoop) { IsBackground = true, Name = "game" };
+            worker.Start();
+
+            tick = new System.Windows.Forms.Timer { Interval = 2000 };
+            tick.Tick += (s, e) => { if (!busy && work.Count == 0) Post(Poll); };
+            searchDelay = new System.Windows.Forms.Timer { Interval = 180 };
+            searchDelay.Tick += (s, e) => { searchDelay.Stop(); Refilter(); };
+
+            Action onTheme = () => UI(ApplyTheme);
+            Theme.Changed += onTheme;
+            FormClosed += (s, e) => Theme.Changed -= onTheme;
+            Load += (s, e) => { ApplyTheme(); LogDpi(); Favorites.Load(); LoadItems(null); tick.Start(); Post(Poll); search.Focus(); };
+            FormClosing += (s, e) => { tick.Stop(); work.CompleteAdding(); worker.Join(3000); if (game != null) game.Dispose(); };
+            KeyDown += OnKey;
+        }
+
+        // =====================================================================
+        // 界面
+        // =====================================================================
+        // ---- 设计令牌：间距 / 颜色 / 字号（均为 96 DPI 下的值，运行时自动按 DPI 缩放）
+        const int Gap = 8;          // 同一行内控件间距
+        const int RowGap = 10;      // 行与行之间
+        // 颜色全部来自 Theme.P（浅色 / 深色两套配色，见 Theme.cs）
+        Font favFont;
+
+        // 单一网格：6 列，所有行都在这一个 TableLayoutPanel 里，靠跨列组合。
+        //  c0 auto | c1 auto | c2 auto | c3 填充(100%) | c4 auto | c5 auto | c6 auto | c7 auto
+        //  [● 状态文字 ─────────────────────────][添加物品…][重新注册][换物品表…][◐]
+        //  [搜索框 ─────────────────────────────][只看收藏(N)][   共 N 个   ]
+        //  [♥][物品][UUID] 列表 ─────────────────────────────────────────────
+        //  [数量][  1 ▲▼][1 5 10 50 99][已选 N 个 ──────][     生成到背包      ]
+        //  [日志 ───────────────────────────────────────────────────────]
+        // 不嵌套自动大小的面板 → 宽度一定跟随窗口；
+        // 不写死上下边距，交给单元格垂直居中 → 任何 DPI 下标签与输入框都对齐。
+        void BuildUi()
+        {
+            var g = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 8, RowCount = 5, Padding = new Padding(12, 10, 12, 12) };
+            g.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            g.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            g.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            g.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            g.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            g.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            g.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            g.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            g.RowStyles.Add(new RowStyle(SizeType.AutoSize));        // 状态
+            g.RowStyles.Add(new RowStyle(SizeType.AutoSize));        // 搜索
+            g.RowStyles.Add(new RowStyle(SizeType.Percent, 76));     // 列表
+            g.RowStyles.Add(new RowStyle(SizeType.AutoSize));        // 操作
+            g.RowStyles.Add(new RowStyle(SizeType.Percent, 24));     // 日志
+            Controls.Add(g);
+
+            // ---------------- 第 0 行：状态
+            // 状态：圆点和文字放在同一个标签里；不自动调整大小、左右锚定，避免跨列时撑宽其它列
+            statusText = new Label { Text = "●  正在查找游戏…", AutoSize = false, AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft,
+                                     Anchor = AnchorStyles.Left | AnchorStyles.Right, Tag = "status",
+                                     Font = new Font(Font.FontFamily, 10f, FontStyle.Bold), Margin = new Padding(0, 0, Gap, RowGap) };
+            statusText.Height = TextRenderer.MeasureText("●Ag", statusText.Font).Height + 8;
+            regBtn = new Button { Text = "重新注册", AutoSize = true, Anchor = AnchorStyles.Right, Margin = new Padding(0, 0, Gap, RowGap) };
+            fileBtn = new Button { Text = "换物品表…", AutoSize = true, Anchor = AnchorStyles.Right, Margin = new Padding(0, 0, Gap, RowGap) };
+            themeBtn = new Button { Text = "◐", AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, MinimumSize = new Size(32, 0),
+                                    Anchor = AnchorStyles.Right, Margin = new Padding(0, 0, 0, RowGap) };
+            themeBtn.Click += (s, e) => { Theme.Cycle(); Log("界面主题：" + Theme.ModeName); };
+            tips = new ToolTip();
+            regBtn.Click += (s, e) => Post(() => Register(true));
+            fileBtn.Click += (s, e) => ChooseFile();
+            addBtn = new Button { Text = "添加物品…", AutoSize = true, Anchor = AnchorStyles.Right, Margin = new Padding(0, 0, Gap, RowGap) };
+            addBtn.Click += (s, e) => AddItem();
+            g.Controls.Add(statusText, 0, 0); g.SetColumnSpan(statusText, 4);
+            g.Controls.Add(addBtn, 4, 0);
+            g.Controls.Add(regBtn, 5, 0);
+            g.Controls.Add(fileBtn, 6, 0);
+            g.Controls.Add(themeBtn, 7, 0);
+
+            // ---------------- 第 1 行：搜索
+            search = new TextBox { Anchor = AnchorStyles.Left | AnchorStyles.Right, Font = new Font(Font.FontFamily, 11f),
+                                   Margin = new Padding(0, 0, Gap, Gap) };
+            search.TextChanged += (s, e) => { searchDelay.Stop(); searchDelay.Start(); };
+            search.KeyDown += (s, e) =>
+            {
+                if ((e.KeyCode == Keys.Enter || e.KeyCode == Keys.Down) && view.Count > 0)
+                {
+                    list.Focus(); SelectOnly(0); e.SuppressKeyPress = true;
+                }
+            };
+            countLabel = new Label { AutoSize = true, Anchor = AnchorStyles.Right, Tag = "muted", Margin = new Padding(0, 0, 0, Gap) };
+            favOnly = new CheckBox { Text = "只看收藏", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0, 0, Gap, Gap) };
+            favOnly.CheckedChanged += (s, e) => Refilter();
+            g.Controls.Add(search, 0, 1); g.SetColumnSpan(search, 4);
+            g.Controls.Add(favOnly, 4, 1);
+            g.Controls.Add(countLabel, 5, 1); g.SetColumnSpan(countLabel, 3);
+            HandleCreated += (s, e) => SetCue(search, "输入物品名或 UUID 搜索，多个关键词用空格隔开");
+
+            // ---------------- 第 2 行：列表
+            list = new ListView
+            {
+                Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, MultiSelect = true,
+                HideSelection = false, VirtualMode = true, VirtualListSize = 0, Margin = new Padding(0)
+            };
+            Theme.HookHeader(list);
+            list.Columns.Add("", 30);           // 收藏
+            list.Columns.Add("物品", 330);
+            list.Columns.Add("UUID", 300);
+            favFont = new Font(Font.FontFamily, 10f);
+            list.RetrieveVirtualItem += (s, e) =>
+            {
+                if (e.ItemIndex < 0 || e.ItemIndex >= view.Count) { e.Item = new ListViewItem(new[] { "", "", "" }); return; }
+                var it = view[e.ItemIndex];
+                bool fav = Favorites.Has(it.Uuid);
+                var li = new ListViewItem(fav ? "♥" : "♡") { UseItemStyleForSubItems = false };
+                var p = Theme.P;
+                li.ForeColor = fav ? p.Accent : p.HeartOff;
+                li.BackColor = p.Surface;
+                li.Font = favFont;
+                li.SubItems.Add(it.Name, p.Text, p.Surface, list.Font);
+                li.SubItems.Add(it.Uuid, p.Faint, p.Surface, list.Font);
+                e.Item = li;
+            };
+            // 点心形那一列：收藏 / 取消收藏
+            list.MouseClick += (s, e) =>
+            {
+                if (e.Button != MouseButtons.Left) return;
+                var hit = list.HitTest(e.Location);
+                if (hit.Item != null && e.X < list.Columns[0].Width) ToggleFavorite(new List<Item> { view[hit.Item.Index] });
+            };
+            list.DoubleClick += (s, e) => Spawn();
+            list.KeyDown += (s, e) =>
+            {
+                if (e.KeyCode == Keys.Enter) { Spawn(); e.SuppressKeyPress = true; }
+                else if (e.Control && e.KeyCode == Keys.C) { CopyUuids(); e.SuppressKeyPress = true; }
+                else if (e.Control && e.KeyCode == Keys.A) { SelectAll(); e.SuppressKeyPress = true; }
+                else if (e.Control && e.KeyCode == Keys.D) { ToggleFavorite(Selected()); e.SuppressKeyPress = true; }
+            };
+            list.SelectedIndexChanged += (s, e) => UpdateSel();
+            list.VirtualItemsSelectionRangeChanged += (s, e) => UpdateSel();
+            list.Resize += (s, e) => FitColumns();
+            var menu = new ContextMenuStrip();
+            menu.Items.Add("生成到背包", null, (s, e) => Spawn());
+            var favItem = new ToolStripMenuItem("收藏", null, (s, e) => ToggleFavorite(Selected())) { ShortcutKeyDisplayString = "Ctrl+D" };
+            menu.Items.Add(favItem);
+            menu.Items.Add("复制 UUID", null, (s, e) => CopyUuids());
+            menu.Opening += (s, e) =>
+            {
+                var sel = Selected();
+                if (sel.Count == 0) { e.Cancel = true; return; }
+                favItem.Text = sel.All(x => Favorites.Has(x.Uuid)) ? "取消收藏" : "收藏";
+            };
+            list.ContextMenuStrip = menu;
+            g.Controls.Add(list, 0, 2); g.SetColumnSpan(list, 8);
+
+            // 列表为空时的提示（叠在列表上）
+            emptyHint = new Label { AutoSize = false, TextAlign = ContentAlignment.MiddleCenter, Tag = "hint",
+                                    Visible = false, Dock = DockStyle.Fill };
+            list.Controls.Add(emptyHint);
+
+            // ---------------- 第 3 行：数量 + 快捷数量 + 已选 + 主按钮
+            var qtyLabel = new Label { Text = "数量", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0, RowGap, Gap, RowGap) };
+            qty = new NumericUpDown { Minimum = 1, Maximum = 9999, Value = 1, Width = 76, TextAlign = HorizontalAlignment.Right,
+                                      Anchor = AnchorStyles.Left, Margin = new Padding(0, RowGap, Gap, RowGap) };
+            qty.Enter += (s, e) => qty.Select(0, qty.Text.Length);
+
+            var quick = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false,
+                                              Anchor = AnchorStyles.Left, Margin = new Padding(0, RowGap, Gap, RowGap), Padding = new Padding(0) };
+            foreach (int n in new[] { 1, 5, 10, 50, 99 })
+            {
+                int v = n;
+                var b = new Button { Text = n.ToString(), AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                                     MinimumSize = new Size(38, 0), Margin = new Padding(0, 0, 4, 0) };
+                b.Click += (s, e) => qty.Value = v;
+                quick.Controls.Add(b);
+            }
+
+            selLabel = new Label { AutoSize = false, AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft,
+                                   Anchor = AnchorStyles.Left | AnchorStyles.Right, Tag = "muted", Margin = new Padding(0, RowGap, Gap, RowGap) };
+            selLabel.Height = TextRenderer.MeasureText("Ag", Font).Height + 4;
+
+            spawnBtn = new Button
+            {
+                Text = "生成到背包", AutoSize = true, Anchor = AnchorStyles.Right,
+                Font = new Font(Font.FontFamily, 10f, FontStyle.Bold), FlatStyle = FlatStyle.Flat,
+                Padding = new Padding(14, 4, 14, 4), Margin = new Padding(0, RowGap, 0, RowGap), UseVisualStyleBackColor = false, Tag = "primary"
+            };
+            spawnBtn.FlatAppearance.BorderSize = 0;
+            spawnBtn.Click += (s, e) => Spawn();
+            StyleSpawn();
+
+            g.Controls.Add(qtyLabel, 0, 3);
+            g.Controls.Add(qty, 1, 3);
+            g.Controls.Add(quick, 2, 3);
+            g.Controls.Add(selLabel, 3, 3);
+            g.Controls.Add(spawnBtn, 4, 3); g.SetColumnSpan(spawnBtn, 4);
+
+            // ---------------- 第 4 行：日志
+            logBox = new TextBox
+            {
+                Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical,
+                Tag = "log", Margin = new Padding(0)
+            };
+            g.Controls.Add(logBox, 0, 4); g.SetColumnSpan(logBox, 8);
+        }
+
+        Label emptyHint;
+
+        bool spawnReady;
+
+        void StyleSpawn()
+        {
+            var p = Theme.P;
+            // 不用 Enabled=false：WinForms 会把禁用文字画成浮雕，深色下发糊。
+            // 改为"软禁用"：低对比度配色，点了在日志里说明原因。
+            spawnBtn.BackColor = spawnReady ? p.Accent : p.Disabled;
+            spawnBtn.ForeColor = spawnReady ? Color.White : p.DisabledText;
+            spawnBtn.FlatAppearance.MouseOverBackColor = spawnReady ? p.AccentHover : p.Disabled;
+            spawnBtn.FlatAppearance.MouseDownBackColor = spawnReady ? p.AccentHover : p.Disabled;
+            spawnBtn.Cursor = spawnReady ? Cursors.Hand : Cursors.Default;
+        }
+
+        void SelectAll()
+        {
+            if (view.Count == 0) return;
+            list.BeginUpdate();
+            for (int i = 0; i < view.Count; i++) list.SelectedIndices.Add(i);
+            list.EndUpdate();
+        }
+
+        void FitColumns()
+        {
+            int w = list.ClientSize.Width;
+            if (w <= 0) return;
+            int favW = TextRenderer.MeasureText("♥", favFont).Width + 16;
+            int uuidW = Math.Min(Math.Max(w / 2 - 10, 200), TextRenderer.MeasureText("00000000-0000-0000-0000-000000000000", list.Font).Width + 24);
+            list.Columns[0].Width = favW;
+            list.Columns[2].Width = uuidW;
+            list.Columns[1].Width = Math.Max(120, w - uuidW - favW - 8);
+        }
+
+        void OnKey(object s, KeyEventArgs e)
+        {
+            if (e.Control && e.KeyCode == Keys.F) { search.Focus(); search.SelectAll(); e.SuppressKeyPress = true; }
+            else if (e.Control && e.KeyCode == Keys.N) { AddItem(); e.SuppressKeyPress = true; }
+            else if (e.KeyCode == Keys.Escape && search.Focused && search.Text.Length > 0) { search.Clear(); e.SuppressKeyPress = true; }
+        }
+
+        [DllImport("user32.dll")] static extern IntPtr GetThreadDpiAwarenessContext();
+        [DllImport("user32.dll")] static extern int GetAwarenessFromDpiAwarenessContext(IntPtr ctx);
+        [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr hwnd);
+
+        // 启动时记录实际 DPI 状态，方便排查"发糊"
+        void LogDpi()
+        {
+            string aw = "未知";
+            try
+            {
+                int a = GetAwarenessFromDpiAwarenessContext(GetThreadDpiAwarenessContext());
+                aw = a == 0 ? "不感知（会被拉伸发糊）" : a == 1 ? "系统级" : a == 2 ? "每显示器" : a.ToString();
+            }
+            catch { }
+            uint wdpi = 0;
+            try { wdpi = GetDpiForWindow(Handle); } catch { }
+            float gdpi;
+            using (var g = CreateGraphics()) gdpi = g.DpiX;
+            string fw = AppDomain.CurrentDomain.SetupInformation.TargetFrameworkName ?? "(无)";
+            Log(string.Format("DPI 感知：{0}；窗口 DPI {1}（缩放 {2}%）；绘图 DPI {3}；目标框架 {4}",
+                aw, wdpi, wdpi == 0 ? 0 : wdpi * 100 / 96, gdpi, fw));
+        }
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        static extern IntPtr SendMessage(IntPtr h, int msg, IntPtr w, string l);
+        static void SetCue(TextBox tb, string text) { try { SendMessage(tb.Handle, 0x1501, new IntPtr(1), text); } catch { } }
+
+        // =====================================================================
+        // 物品表
+        // =====================================================================
+        void LoadItems(string path)
+        {
+            if (path == null) path = Settings.UuidFile;
+            if (path == null || !File.Exists(path)) path = FindUuidFile();
+            if (path == null || !File.Exists(path))
+            {
+                Log("没有找到物品表，点右上角「换物品表…」选择 UUID 对照表 txt");
+                return;
+            }
+            try
+            {
+                store = ItemStore.Load(path);
+                Settings.UuidFile = path;
+                Log(string.Format("已载入物品 {0} 个：{1}", store.Count, Path.GetFileName(path)));
+            }
+            catch (Exception ex) { Log("读取 UUID 表失败：" + ex.Message); }
+            Refilter();
+        }
+
+        void ChooseFile()
+        {
+            using (var dlg = new OpenFileDialog { Title = "选择 UUID 对照表", Filter = "文本文件|*.txt|所有文件|*.*" })
+            {
+                if (Settings.UuidFile != null) try { dlg.InitialDirectory = Path.GetDirectoryName(Settings.UuidFile); } catch { }
+                if (dlg.ShowDialog(this) == DialogResult.OK) LoadItems(dlg.FileName);
+            }
+        }
+
+        static string FindUuidFile()
+        {
+            var dirs = new[] { AppDomain.CurrentDomain.BaseDirectory, Environment.CurrentDirectory,
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads") };
+            foreach (var d in dirs.Distinct())
+            {
+                try
+                {
+                    var f = Directory.GetFiles(d, "*.txt").FirstOrDefault(x => Path.GetFileName(x).IndexOf("uuid", StringComparison.OrdinalIgnoreCase) >= 0);
+                    if (f != null) return f;
+                }
+                catch { }
+            }
+            return null;
+        }
+
+        void Refilter()
+        {
+            string q = search.Text.Trim();
+            IEnumerable<Item> src = AllItems;
+            if (favOnly.Checked) src = src.Where(x => Favorites.Has(x.Uuid));
+            var found = ItemStore.Search(src, q);
+            // 必须先清空选中、再替换列表：否则清空时 ListView 会用旧下标去取新列表的数据而越界
+            list.SelectedIndices.Clear();
+            list.VirtualListSize = 0;
+            // 有关键词时收藏的排在前面（OrderBy 是稳定排序，其余保持原顺序）
+            view = q.Length > 0 && !favOnly.Checked ? found.OrderBy(x => Favorites.Has(x.Uuid) ? 0 : 1).ToList() : found;
+            list.VirtualListSize = view.Count;
+            list.Invalidate();
+
+            favOnly.Text = Favorites.Count > 0 ? string.Format("只看收藏（{0}）", Favorites.Count) : "只看收藏";
+            countLabel.Text = q.Length == 0 && !favOnly.Checked ? string.Format("共 {0} 个", AllItems.Count) : string.Format("找到 {0} 个", view.Count);
+
+            if (store == null) emptyHint.Text = "还没有载入物品表\n点右上角「换物品表…」选择 UUID 对照表";
+            else if (favOnly.Checked && Favorites.Count == 0) emptyHint.Text = "还没有收藏的物品\n点列表最左边的 ♡，或选中物品后按 Ctrl+D";
+            else if (ItemStore.IsUuid(q)) emptyHint.Text = "物品表里没有这个 UUID\n点右上角「添加物品…」把它加进去（Ctrl+N）";
+            else if (favOnly.Checked) emptyHint.Text = "收藏里没有匹配「" + q + "」的物品";
+            else emptyHint.Text = "没有匹配「" + q + "」的物品\n试试更短的关键词，或直接粘贴 UUID";
+            emptyHint.Visible = view.Count == 0;
+            UpdateSel();
+        }
+
+        // ---------------- 收藏
+        void ToggleFavorite(List<Item> items)
+        {
+            if (items.Count == 0) return;
+            bool on = !items.All(x => Favorites.Has(x.Uuid));   // 只要有一个没收藏，就全部收藏
+            foreach (var it in items) Favorites.Set(it.Uuid, on);
+            try { Favorites.Save(); }
+            catch (Exception ex) { Log("保存收藏失败：" + ex.Message); }
+            Log(items.Count == 1 ? string.Format("{0}：{1}", on ? "已收藏" : "已取消收藏", items[0].Name)
+                                 : string.Format("{0} {1} 个物品", on ? "已收藏" : "已取消收藏", items.Count));
+            if (favOnly.Checked && !on) Refilter();
+            else
+            {
+                list.Invalidate();
+                favOnly.Text = Favorites.Count > 0 ? string.Format("只看收藏（{0}）", Favorites.Count) : "只看收藏";
+            }
+        }
+
+        // ---------------- 手动添加物品
+        void AddItem()
+        {
+            if (store == null) { Log("请先载入物品表，再添加物品"); ChooseFile(); if (store == null) return; }
+            // 预填：搜索框里是 UUID 优先，其次剪贴板里的 UUID
+            string preUuid = null, preName = null;
+            string q = search.Text.Trim();
+            if (ItemStore.IsUuid(q) && store.Find(q) == null) preUuid = ItemStore.NormalizeUuid(q);
+            if (preUuid == null)
+            {
+                try
+                {
+                    if (Clipboard.ContainsText())
+                    {
+                        string clip = Clipboard.GetText(), u, n;
+                        if (ItemStore.TryParseLine(clip.Split('\n')[0], out u, out n) && store.Find(u) == null) { preUuid = u; preName = n == "(无名称)" ? null : n; }
+                        else { var c = ItemStore.ExtractUuid(clip); if (c != null && store.Find(c) == null) preUuid = c; }
+                    }
+                }
+                catch { }
+            }
+            using (var dlg = new AddItemDialog(store, preUuid, preName))
+            {
+                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+                try
+                {
+                    var it = store.Add(dlg.ItemUuid, dlg.ItemName);
+                    if (dlg.AddToFavorites) { Favorites.Set(it.Uuid, true); try { Favorites.Save(); } catch { } }
+                    Log(string.Format("已添加到物品表：{0}（{1}）{2}", it.Name, it.Uuid, dlg.AddToFavorites ? "，并加入收藏" : ""));
+                    favOnly.Checked = false;
+                    search.Text = it.Uuid;
+                    searchDelay.Stop();
+                    Refilter();
+                    if (view.Count > 0) { list.Focus(); SelectOnly(0); }
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show(this, ex.Message, "添加失败", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+            }
+        }
+
+        void SelectOnly(int i)
+        {
+            list.SelectedIndices.Clear();
+            if (i < 0 || i >= view.Count) return;
+            list.SelectedIndices.Add(i);
+            list.FocusedItem = list.Items[i];
+            list.EnsureVisible(i);
+        }
+
+        List<Item> Selected()
+        {
+            var r = new List<Item>();
+            foreach (int i in list.SelectedIndices) if (i >= 0 && i < view.Count) r.Add(view[i]);
+            return r;
+        }
+
+        void UpdateSel()
+        {
+            int n = list.SelectedIndices.Count;
+            selLabel.Text = n == 0 ? "双击物品可直接生成" : string.Format("已选 {0} 个", n);
+            UpdateButtons();
+        }
+
+        void CopyUuids()
+        {
+            var s = Selected();
+            if (s.Count == 0) return;
+            Clipboard.SetText(string.Join(Environment.NewLine, s.Select(x => x.Uuid)));
+            Log(string.Format("已复制 {0} 个 UUID", s.Count));
+        }
+
+        // =====================================================================
+        // 生成
+        // =====================================================================
+        void Spawn()
+        {
+            var items = Selected();
+            if (items.Count == 0) { Log("先在列表里选择物品"); return; }
+            if (game == null || game.CommandsRegistered == 0) { Log("还不能生成：" + lastStatus); return; }
+            if (busy) { Log("上一次生成还没完成，请稍等"); return; }
+            int n = (int)qty.Value;
+            spawnReady = false; StyleSpawn();
+            Post(() =>
+            {
+                foreach (var it in items)
+                {
+                    try
+                    {
+                        bool ok = game.TemplateAddToPlayer(it.Uuid, n);
+                        Log(ok ? string.Format("已生成 {0} ×{1}", it.Name, n)
+                               : string.Format("游戏返回失败：{0}（UUID 可能无效，或需重新注册）", it.Name));
+                    }
+                    catch (Exception ex) { Log("生成出错：" + ex.Message); break; }
+                }
+            });
+        }
+
+        // =====================================================================
+        // 后台：连接游戏 / 注册命令（全部在 worker 线程执行）
+        // =====================================================================
+        void Post(Action a) { if (!work.IsAddingCompleted) work.Add(a); }
+
+        void WorkerLoop()
+        {
+            foreach (var a in work.GetConsumingEnumerable())
+            {
+                busy = true;
+                try { a(); }
+                catch (Exception ex) { Log("出错：" + ex.Message); }
+                finally { busy = false; UI(UpdateButtons); }
+            }
+        }
+
+        void Poll()
+        {
+            if (game != null && !game.Alive)
+            {
+                Log("游戏已退出");
+                try { game.Dispose(); } catch { }
+                game = null;
+            }
+            if (game == null)
+            {
+                var p = Process.GetProcessesByName("bg3").Concat(Process.GetProcessesByName("bg3_dx11")).FirstOrDefault();
+                if (p == null) { SetStatus(St.Idle, "没有检测到游戏，启动博德之门3 后会自动连接"); return; }
+                SetStatus(St.Busy, "正在连接游戏…");
+                var g = new Game(p);
+                g.Log = Log;
+                try
+                {
+                    g.Init();
+                    Log(string.Format("已连接 PID {0}，命令表读取方式：{1}", p.Id, g.Mode));
+                    game = g;
+                }
+                catch (Exception ex)
+                {
+                    g.Dispose();
+                    SetStatus(St.Bad, "连接失败：" + ex.Message);
+                    Log("连接失败：" + ex.Message);
+                    Thread.Sleep(3000);
+                    return;
+                }
+            }
+            if (game.CommandsRegistered == 0) Register(false);
+            else SetStatus(St.Ok, string.Format("已就绪，可以生成物品（{0} 条命令）", game.CommandsRegistered));
+        }
+
+        void Register(bool manual)
+        {
+            if (game == null)
+            {
+                if (manual) { Log("还没连上游戏，正在重新查找…"); Poll(); }
+                return;
+            }
+            int n = game.CommandCount();
+            if (n <= 0)
+            {
+                SetStatus(St.Busy, "已连接游戏，加载存档后即可生成");
+                if (manual) Log("命令计数为 0，请先在游戏里加载存档");
+                return;
+            }
+            if (game.Register())
+            {
+                Log(string.Format("命令已注册（{0} 条）", game.CommandsRegistered));
+                SetStatus(St.Ok, string.Format("已就绪，可以生成物品（{0} 条命令）", game.CommandsRegistered));
+            }
+            else
+            {
+                SetStatus(St.Bad, "注册失败：游戏里找不到生成物品的命令");
+                Log("注册失败：命令表里没找到 TemplateAddTo / GetHostCharacter");
+            }
+        }
+
+        // =====================================================================
+        // UI 辅助（线程安全）
+        // =====================================================================
+        void UI(Action a)
+        {
+            if (IsDisposed || !IsHandleCreated) return;
+            if (InvokeRequired) { try { BeginInvoke(a); } catch { } } else a();
+        }
+
+        void SetStatus(St k, string text)
+        {
+            UI(() => { lastSt = k; lastStatus = text; statusText.Text = "●  " + text; statusText.ForeColor = StatusColor(k); });
+        }
+
+        static Color StatusColor(St k)
+        {
+            var p = Theme.P;
+            return k == St.Ok ? p.Ok : k == St.Busy ? p.Busy : k == St.Bad ? p.Bad : p.Idle;
+        }
+
+        // 应用当前主题（启动时、切换主题时、系统主题变化时）
+        void ApplyTheme()
+        {
+            SuspendLayout();
+            Theme.Apply(this);
+            statusText.ForeColor = StatusColor(lastSt);
+            StyleSpawn();
+            tips.SetToolTip(themeBtn, "界面主题：" + Theme.ModeName + "（点击切换：跟随系统 / 深色 / 浅色）");
+            ResumeLayout(true);
+            list.Invalidate();
+            Invalidate(true);
+        }
+
+        void UpdateButtons()
+        {
+            bool ready = game != null && game.CommandsRegistered > 0 && !busy && list.SelectedIndices.Count > 0;
+            if (ready != spawnReady) { spawnReady = ready; StyleSpawn(); }
+        }
+
+        void Log(string msg)
+        {
+            string line = DateTime.Now.ToString("HH:mm:ss  ") + msg + Environment.NewLine;
+            UI(() =>
+            {
+                if (logBox.TextLength > 60000) logBox.Text = logBox.Text.Substring(30000);
+                logBox.AppendText(line);
+            });
+        }
+    }
+
+    // 设置：%APPDATA%\BG3Trainer\settings.txt
+    static class Settings
+    {
+        static string Dir { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "BG3Trainer"); } }
+        static string FilePath { get { return Path.Combine(Dir, "uuidfile.txt"); } }
+        public static string UuidFile
+        {
+            get { try { var s = File.ReadAllText(FilePath).Trim(); return s.Length > 0 ? s : null; } catch { return null; } }
+            set { try { Directory.CreateDirectory(Dir); File.WriteAllText(FilePath, value ?? ""); } catch { } }
+        }
+    }
+
+    static class Program
+    {
+        [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+        [DllImport("user32.dll")] static extern bool IsProcessDPIAware();
+
+        [STAThread]
+        static void Main()
+        {
+            // 正常情况由 BG3Trainer.exe.config 开启 WinForms 的 PerMonitorV2；
+            // 若只拷了 exe 没有配置文件，至少声明系统级 DPI 感知，避免被位图拉伸发糊
+            try
+            {
+                string cfg = System.Reflection.Assembly.GetEntryAssembly().Location + ".config";
+                if (!File.Exists(cfg) && !IsProcessDPIAware()) SetProcessDPIAware();
+            }
+            catch { }
+            Application.EnableVisualStyles();
+            Theme.Init();
+            Application.SetCompatibleTextRenderingDefault(false);
+            Application.Run(new MainForm());
+        }
+    }
+}

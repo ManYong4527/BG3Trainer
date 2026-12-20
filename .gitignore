@@ -1,0 +1,11 @@
+bin/
+obj/
+.vs/
+*.user
+# 编译产物（用 Release 发布，不进仓库）
+*.exe
+*.exe.config
+*.res
+*.bak
+# 物品表属于第三方数据，不随代码发布
+*uuid*.txt

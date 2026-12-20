@@ -1,0 +1,66 @@
+# BG3Trainer
+
+博德之门3 独立修改器（WinForms，.NET Framework 4.8，Win10/11 自带运行时）。
+
+## 使用
+1. 进游戏读档
+2. 以管理员身份运行 `BG3Trainer.exe`（会自动弹出 UAC 提示）
+3. 状态栏变绿「就绪」后：搜索 → 选中（可 Ctrl/Shift 多选）→ 填数量 → 「生成到背包」或双击 / 回车
+
+UUID 对照表会自动在 exe 所在目录、当前目录、`Downloads` 里找文件名含 `uuid` 的 txt；
+也可以点「UUID 表…」手动选，路径记在 `%APPDATA%\BG3Trainer\uuidfile.txt`。
+
+### 收藏
+点列表最左边的 ♡ 收藏，或选中物品后按 Ctrl+D / 右键「收藏」（支持多选）。
+勾选「只看收藏」只显示收藏的物品；搜索时收藏的物品排在前面。
+收藏只记 UUID，保存在 `%APPDATA%\BG3Trainer\favorites.txt`，换物品表也不会丢。
+
+### 添加物品
+点「添加物品…」（Ctrl+N），填物品名称和 UUID；UUID 框可以直接粘贴整行 `uuid=名称`。
+- 以 UUID 为主键查重：已存在时会显示已有的名称并禁止添加
+- 搜索框或剪贴板里有物品表中不存在的 UUID 时会自动预填
+- 新物品按原文件的编码和换行追加到当前物品表 txt 末尾；第一次写入前自动备份为 `原文件名.txt.bak`
+
+### 深色模式
+右上角 ◐ 按钮在「跟随系统 → 深色 → 浅色」之间切换，选择保存在 `%APPDATA%\BG3Trainer\theme.txt`。
+跟随系统时，Windows 切换浅色/深色会立即同步。标题栏、滚动条、表头、右键菜单都会一起变深（Win10 1809+）。
+
+### 快捷键
+| 按键 | 作用 |
+|---|---|
+| Ctrl+F | 搜索 |
+| 回车 / ↓（搜索框里） | 跳到列表第一项 |
+| 回车 / 双击（列表里） | 生成到背包 |
+| Ctrl+D | 收藏 / 取消收藏 |
+| Ctrl+N | 添加物品 |
+| Ctrl+A / Ctrl+C | 全选 / 复制 UUID |
+| Esc | 清空搜索 |
+
+## 高分屏 / 多显示器
+`BG3Trainer.exe.config` 开启了 WinForms 的 PerMonitorV2：在不同缩放比例的屏幕间拖动窗口会自动重排、保持清晰。
+**请把它和 exe 放在同一目录**；缺了它程序会退回系统级 DPI 感知（主屏清晰，副屏缩放不同时可能略糊）。
+
+## 编译
+- `dotnet build -c Release`（VS Code / Rider 直接打开文件夹即可）
+- 或双击 `build.bat`（只用 Windows 自带的 csc.exe，不需要 SDK）
+
+## 代码结构
+| 文件 | 作用 |
+|---|---|
+| `src/Core/Native.cs` | Win32 API 声明 |
+| `src/Core/Mem.cs` | 进程内存读写、申请内存、读取模块 |
+| `src/Core/Aob.cs` | 特征码搜索 |
+| `src/Core/Game.cs` | 定位控制台命令表、注册命令、远程调用（GetHostCharacter / TemplateAddTo） |
+| `src/Core/Items.cs` | 物品表（UUID 主键、读取/追加写回、自动识别编码）、搜索、收藏 |
+| `src/AddItemDialog.cs` | 添加物品对话框（实时校验与查重） |
+| `src/MainForm.cs` | 界面、后台线程、自动连接与注册 |
+| `src/Theme.cs` | 浅色/深色配色、按角色给控件上色、深色标题栏/滚动条/表头/菜单 |
+
+## 原理
+与 CE 表相同：游戏内置一张控制台命令表（`[[bg3.exe+全局]+8]`，+0x20 为数组、+0x2C 为数量，
+每条命令 +0x08 名称、+0x40 self、+0x48 函数地址）。修改器在游戏里放一段小代码，
+用 CreateRemoteThread 以 `fn(self, args)` 方式调用命令。
+
+与 CT 表不同：优先**直接读取全局指针，不在游戏代码里挂钩**，因此关掉修改器无需重启游戏；
+启动时若发现 CE 残留钩子，会用磁盘上的 bg3.exe 原始字节自动还原。
+游戏更新后若失效，先看日志里的「磁盘字节 / 内存字节」对照。
