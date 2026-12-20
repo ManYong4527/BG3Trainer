@@ -3,13 +3,15 @@
 博德之门3 物品生成器：搜索物品、选好数量，一键放进当前角色的背包。不需要打开 Cheat Engine。
 
 ## 下载
-到 [Releases](https://github.com/ManYong4527/BG3Trainer/releases/latest) 下载最新的 `BG3Trainer-vX.Y.Z.zip`，**把整个 zip 解压到一个文件夹**（`BG3Trainer.exe` 和 `BG3Trainer.exe.config` 要放在一起）。
+到 [Releases](https://github.com/ManYong4527/BG3Trainer/releases/latest) 下载最新的 `BG3Trainer-vX.Y.Z.zip`，**把整个 zip 解压到一个文件夹**（里面的文件要放在一起）。
 
 需要 Windows 10 / 11，系统自带的 .NET Framework 即可，不用另外安装。
 
-## 准备物品表
-程序靠一份 **UUID 对照表**（txt，每行 `UUID=物品名`）来搜索物品。把它放在程序同一文件夹或「下载」文件夹里，文件名带 `uuid` 就会被自动找到；
-也可以启动后用菜单「文件 → 换物品表…」手动选择，程序会记住位置。
+## 物品表
+安装包里自带一份默认物品表 `items.txt`（5000 多个物品的 UUID 和中文名），解压后就能直接用。
+
+想用自己的物品表，菜单「文件 → 换物品表…」选择即可（txt，每行 `UUID=物品名`），程序会记住你的选择。
+用「+」添加的物品会保存到当前物品表里；程序更新时只会往默认物品表里补充新物品，不会覆盖你加过的。
 
 ## 开始使用
 1. 启动博德之门3，加载存档

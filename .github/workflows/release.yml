@@ -46,6 +46,7 @@ jobs:
           New-Item -ItemType Directory dist | Out-Null
           Copy-Item $exe.FullName dist/
           Copy-Item "$($exe.FullName).config" dist/
+          Copy-Item data/items.txt dist/items.txt
           $zip = "BG3Trainer-${{ steps.ver.outputs.tag }}.zip"
           Compress-Archive -Path dist/* -DestinationPath $zip
           $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()

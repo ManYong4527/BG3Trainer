@@ -7,7 +7,8 @@ obj/
 *.exe.config
 *.res
 *.bak
-# 物品表属于第三方数据，不随代码发布
+# 本地的物品表副本（默认物品表在 data/items.txt，编译时复制到 exe 旁边）
 *uuid*.txt
+/items.txt
 TestResults/
 TestResult.xml

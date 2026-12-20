@@ -18,3 +18,6 @@
 *.res binary
 *.png binary
 *.ico binary
+
+# 默认物品表：UTF-8（带 BOM，记事本友好）+ CRLF
+data/items.txt text eol=crlf

@@ -169,6 +169,14 @@ namespace BG3Trainer
                 foreach (var src in Directory.GetFiles(extract))
                 {
                     string dest = Path.Combine(appDir, Path.GetFileName(src));
+
+                    // 默认物品表：已存在就合并（只追加新物品），保留用户自己添加的物品
+                    if (string.Equals(Path.GetFileName(src), Core.ItemFileLocator.DefaultFileName, StringComparison.OrdinalIgnoreCase) && File.Exists(dest))
+                    {
+                        try { MergeItemTable(dest, src); } catch { }   // 合并失败不影响程序本身的更新
+                        continue;
+                    }
+
                     if (File.Exists(dest))
                     {
                         string old = dest + ".old";
@@ -179,6 +187,21 @@ namespace BG3Trainer
                 }
             }
             finally { try { Directory.Delete(extract, true); } catch { } }
+        }
+
+        // 把 newTable 里有、userTable 里没有的物品（按 UUID）追加到 userTable；返回追加的数量
+        public static int MergeItemTable(string userTable, string newTable)
+        {
+            var mine = Core.ItemStore.Load(userTable);
+            var incoming = Core.ItemStore.Load(newTable);
+            int added = 0;
+            foreach (var it in incoming.All)
+            {
+                if (mine.Find(it.Uuid) != null) continue;
+                mine.Add(it.Uuid, it.Name);
+                added++;
+            }
+            return added;
         }
 
         // ".sha256" 文件内容："<64 位十六进制>  文件名"

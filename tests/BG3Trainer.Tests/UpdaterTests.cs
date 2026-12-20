@@ -99,11 +99,16 @@ namespace BG3Trainer.Tests
         [SetUp] public void SetUp() { tmp = new TempDir(); appDir = Path.Combine(tmp.Path, "app"); Directory.CreateDirectory(appDir); }
         [TearDown] public void TearDown() { tmp.Dispose(); }
 
-        string MakeZip(bool includeExe)
+        const string UA = "aaaaaaaa-0000-0000-0000-000000000001";
+        const string UB = "bbbbbbbb-0000-0000-0000-000000000002";
+        const string UMine = "cccccccc-0000-0000-0000-000000000003";
+
+        string MakeZip(bool includeExe, string itemsContent = null)
         {
             string src = Path.Combine(tmp.Path, "pkg-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(src);
             if (includeExe) File.WriteAllText(Path.Combine(src, "BG3Trainer.exe"), "NEW EXE");
+            if (itemsContent != null) File.WriteAllText(Path.Combine(src, "items.txt"), itemsContent, new System.Text.UTF8Encoding(true));
             File.WriteAllText(Path.Combine(src, "BG3Trainer.exe.config"), "<configuration><!--new--></configuration>");
             string zip = Path.Combine(tmp.Path, Guid.NewGuid().ToString("N") + ".zip");
             ZipFile.CreateFromDirectory(src, zip);
@@ -162,6 +167,45 @@ namespace BG3Trainer.Tests
             InstallOldVersion();
             Updater.InstallFromZip(MakeZip(true), null, appDir);
             Assert.DoesNotThrow(() => Updater.InstallFromZip(MakeZip(true), null, appDir), "上次留下的 .old 不能挡住下一次更新");
+        }
+
+        [Test]
+        public void InstallFromZip_FreshInstall_CopiesBundledItemTable()
+        {
+            InstallOldVersion();
+            Updater.InstallFromZip(MakeZip(true, UA + "=甲\r\n"), null, appDir);
+
+            var st = BG3Trainer.Core.ItemStore.Load(Path.Combine(appDir, "items.txt"));
+            Assert.That(st.Count, Is.EqualTo(1));
+        }
+
+        [Test]
+        public void InstallFromZip_ExistingItemTable_IsMerged_UserItemsKept()
+        {
+            InstallOldVersion();
+            string mine = Path.Combine(appDir, "items.txt");
+            File.WriteAllText(mine, UA + "=甲（我改过的名字）\r\n" + UMine + "=我自己加的\r\n", new System.Text.UTF8Encoding(true));
+
+            Updater.InstallFromZip(MakeZip(true, UA + "=甲\r\n" + UB + "=新版本的新物品\r\n"), null, appDir);
+
+            var st = BG3Trainer.Core.ItemStore.Load(mine);
+            Assert.That(st.Count, Is.EqualTo(3), "不能有重复，也不能丢东西");
+            Assert.That(st.Find(UMine).Name, Is.EqualTo("我自己加的"), "用户自己加的物品必须保留");
+            Assert.That(st.Find(UA).Name, Is.EqualTo("甲（我改过的名字）"), "已有物品不被覆盖");
+            Assert.That(st.Find(UB).Name, Is.EqualTo("新版本的新物品"), "新物品要合并进来");
+            Assert.That(File.Exists(mine + ".old"), Is.False, "物品表不走改名替换");
+            Assert.That(Read("BG3Trainer.exe"), Is.EqualTo("NEW EXE"), "程序本身照常更新");
+        }
+
+        [Test]
+        public void MergeItemTable_ReturnsAddedCount_AndIsIdempotent()
+        {
+            string mine = Path.Combine(appDir, "items.txt"), incoming = Path.Combine(tmp.Path, "new.txt");
+            File.WriteAllText(mine, UA + "=甲\r\n");
+            File.WriteAllText(incoming, UA + "=甲\r\n" + UB + "=乙\r\n");
+
+            Assert.That(Updater.MergeItemTable(mine, incoming), Is.EqualTo(1));
+            Assert.That(Updater.MergeItemTable(mine, incoming), Is.EqualTo(0), "再合并一次不应重复添加");
         }
 
         [Test]

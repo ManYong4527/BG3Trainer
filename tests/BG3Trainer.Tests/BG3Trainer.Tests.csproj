@@ -20,6 +20,10 @@
     <Reference Include="System.IO.Compression.FileSystem" />
   </ItemGroup>
   <ItemGroup>
+    <!-- 默认物品表的数据检查 -->
+    <None Include="..\..\data\items.txt" Link="items.txt" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\..\BG3Trainer.csproj" />
   </ItemGroup>
 </Project>

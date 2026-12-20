@@ -411,8 +411,12 @@ namespace BG3Trainer
         // =====================================================================
         void LoadItems(string path)
         {
-            if (path == null) path = Settings.UuidFile;
-            if (path == null || !File.Exists(path)) path = FindUuidFile();
+            if (path == null)
+            {
+                string exeDir = AppDomain.CurrentDomain.BaseDirectory;
+                path = ItemFileLocator.Find(Settings.UuidFile, exeDir, new[] { exeDir, Environment.CurrentDirectory,
+                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads") });
+            }
             if (path == null || !File.Exists(path))
             {
                 Log("没有找到物品表，点右上角「换物品表…」选择 UUID 对照表 txt");
@@ -435,22 +439,6 @@ namespace BG3Trainer
                 if (Settings.UuidFile != null) try { dlg.InitialDirectory = Path.GetDirectoryName(Settings.UuidFile); } catch { }
                 if (dlg.ShowDialog(this) == DialogResult.OK) LoadItems(dlg.FileName);
             }
-        }
-
-        static string FindUuidFile()
-        {
-            var dirs = new[] { AppDomain.CurrentDomain.BaseDirectory, Environment.CurrentDirectory,
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads") };
-            foreach (var d in dirs.Distinct())
-            {
-                try
-                {
-                    var f = Directory.GetFiles(d, "*.txt").FirstOrDefault(x => Path.GetFileName(x).IndexOf("uuid", StringComparison.OrdinalIgnoreCase) >= 0);
-                    if (f != null) return f;
-                }
-                catch { }
-            }
-            return null;
         }
 
         void Refilter()
