@@ -34,7 +34,7 @@ UUID 对照表会自动在 exe 所在目录、当前目录、`Downloads` 里找�
 
 ## 发布新版本
 1. 修改 `BG3Trainer.csproj` 的 `<Version>` 和 `src/AssemblyInfo.cs` 里的版本号（两处一致）并提交
-2. 打标签推送：`git tag v1.3.1 && git push origin v1.3.1`
+2. 打标签推送：`git tag v1.3.1 && git push origin v1.3.1`；或在网页 Actions → Release → Run workflow 填版本号 `1.3.1`
 3. GitHub Actions（`.github/workflows/release.yml`）会在 Windows 上编译、打包 zip、生成 sha256 并创建 Release，已安装的修改器随后会提示更新
 
 ### 快捷键
