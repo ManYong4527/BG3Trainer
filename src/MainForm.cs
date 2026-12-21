@@ -419,7 +419,7 @@ namespace BG3Trainer
             }
             if (path == null || !File.Exists(path))
             {
-                Log("没有找到物品表，点右上角「换物品表…」选择 UUID 对照表 txt");
+                Log("没有找到物品表，用菜单「文件 → 换物品表…」选择 UUID 对照表 txt");
                 return;
             }
             try
@@ -453,14 +453,20 @@ namespace BG3Trainer
             // 有关键词时收藏的排在前面（OrderBy 是稳定排序，其余保持原顺序）
             view = q.Length > 0 && !favOnly.Checked ? found.OrderBy(x => Favorites.Has(x.Uuid) ? 0 : 1).ToList() : found;
             list.VirtualListSize = view.Count;
+            // 虚拟列表换数据时不会自己回到顶部：之前滚到很下面的话，新结果会"藏"在视野上方，看起来是空列表
+            if (view.Count > 0)
+            {
+                list.FocusedItem = list.Items[0];   // 清掉旧的焦点行，免得重新获得焦点时又跳回原位置
+                list.EnsureVisible(0);
+            }
             list.Invalidate();
 
             favOnly.Text = Favorites.Count > 0 ? string.Format("只看收藏（{0}）", Favorites.Count) : "只看收藏";
             countLabel.Text = q.Length == 0 && !favOnly.Checked ? string.Format("共 {0} 个", AllItems.Count) : string.Format("找到 {0} 个", view.Count);
 
-            if (store == null) emptyHint.Text = "还没有载入物品表\n点右上角「换物品表…」选择 UUID 对照表";
+            if (store == null) emptyHint.Text = "还没有载入物品表\n用菜单「文件 → 换物品表…」选择 UUID 对照表（Ctrl+O）";
             else if (favOnly.Checked && Favorites.Count == 0) emptyHint.Text = "还没有收藏的物品\n点列表最左边的心形，或选中物品后按 Ctrl+D";
-            else if (ItemStore.IsUuid(q)) emptyHint.Text = "物品表里没有这个 UUID\n点右上角「添加物品…」把它加进去（Ctrl+N）";
+            else if (ItemStore.IsUuid(q)) emptyHint.Text = "物品表里没有这个 UUID\n点搜索框右边的「+」把它加进去（Ctrl+N）";
             else if (favOnly.Checked) emptyHint.Text = "收藏里没有匹配「" + q + "」的物品";
             else emptyHint.Text = "没有匹配「" + q + "」的物品\n试试更短的关键词，或直接粘贴 UUID";
             emptyHint.Visible = view.Count == 0;
